@@ -37,6 +37,9 @@ target_link_libraries(logsdbappendertests PRIVATE core)
 add_executable(registrydbtests registrydbtests.cpp doctest.h)
 target_link_libraries(registrydbtests PRIVATE core registry)
 
+add_executable(cdcservertests cdcservertests.cpp doctest.h)
+target_link_libraries(cdcservertests PRIVATE core shard cdc)
+
 add_executable(blockservicepickertests blockservicepickertests.cpp doctest.h)
 target_link_libraries(blockservicepickertests PRIVATE core shard)
 
