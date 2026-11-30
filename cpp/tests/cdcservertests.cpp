@@ -190,6 +190,20 @@ struct TestServer {
         server->step();
     }
 
+    // Replica 1 confirms itself leader for epoch 2. LogsDB stops leading at
+    // once; the request loop finds out in its next step.
+    void preempt() {
+        std::vector<LogsDBRequest> requests(1);
+        std::vector<LogsDBResponse> responses;
+        requests[0].replicaId = ReplicaId(1);
+        requests[0].msg.id = 100;
+        auto& confirm = requests[0].msg.body.setNewLeaderConfirm();
+        confirm.nomineeToken = LeaderToken(ReplicaId(1), Epoch(2));
+        confirm.releasedIdx = 0;
+        logs.processIncomingMessages(requests, responses);
+        REQUIRE_FALSE(logs.isLeader());
+    }
+
     std::vector<CdcToShardReqMsg> takeShardRequests() {
         std::vector<CdcToShardReqMsg> requests;
         char data[MAX_UDP_MTU];
@@ -302,15 +316,7 @@ TEST_CASE("CDC re-election reuses indices discarded from its previous term") {
     REQUIRE(server.logs.getLastReleased() == LogIdx(0));
     REQUIRE(db.cdc->lastAppliedLogEntry() == 0);
 
-    std::vector<LogsDBRequest> requests(1);
-    std::vector<LogsDBResponse> responses;
-    requests[0].replicaId = ReplicaId(1);
-    requests[0].msg.id = 100;
-    auto& confirm = requests[0].msg.body.setNewLeaderConfirm();
-    confirm.nomineeToken = LeaderToken(ReplicaId(1), Epoch(2));
-    confirm.releasedIdx = 0;
-    server.logs.processIncomingMessages(requests, responses);
-    REQUIRE_FALSE(server.logs.isLeader());
+    server.preempt();
     server.tick();
     REQUIRE_FALSE(server.shared->isLeader.load());
 
@@ -320,6 +326,8 @@ TEST_CASE("CDC re-election reuses indices discarded from its previous term") {
     // Collect the retransmitted writes to verify that the new bootstrap
     // reuses index one. The old predicted index would instead have been two.
     _setCurrentTime(ternNow() + LogsDB::RESPONSE_TIMEOUT + 1_ns);
+    std::vector<LogsDBRequest> requests;
+    std::vector<LogsDBResponse> responses;
     server.logs.processIncomingMessages(requests, responses);
     std::vector<LogsDBRequest*> outgoing;
     server.logs.getOutgoingMessages(outgoing, responses);
@@ -378,4 +386,21 @@ TEST_CASE("CDC restart finishes a txn queued before it that fails at start") {
         CHECK(server.takeShardRequests().empty());
     }
     CHECK(db.cdc->lastAppliedLogEntry() == 4);
+}
+
+TEST_CASE("CDC preempted mid-step drops the entries it has not appended") {
+    TestDB db;
+    TestServer server(db, false);
+    _setCurrentTime(ternNow() + LogsDB::LEADER_INACTIVE_TIMEOUT + 1_ns);
+    server.tick();
+    REQUIRE(server.shared->isLeader.load());
+
+    // The request loop takes the request as leader, then sees that LogsDB
+    // has stopped leading before it can append the entry.
+    server.preempt();
+    server.request(1, renameFile(ShardId(1), ShardId(2)));
+    server.tick();
+    CHECK_FALSE(server.shared->isLeader.load());
+    CHECK(db.cdc->lastAppliedLogEntry() == 0);
+    CHECK(server.takeShardRequests().empty());
 }

@@ -431,6 +431,7 @@ public:
             }
             entries.clear();
         } else {
+            entries.clear();
             _inFlightEntries.clear();
             _inFlightLogEntries.clear();
             _logEntryIdxToReqInfos.clear();
