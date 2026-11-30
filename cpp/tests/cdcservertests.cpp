@@ -62,6 +62,18 @@ CDCLogEntry entry(std::vector<CDCReqContainer> reqs, std::vector<CDCShardResp> r
     return std::move(entries[0]);
 }
 
+CDCReqContainer renameFile(ShardId oldDir, ShardId newDir) {
+    CDCReqContainer req;
+    auto& rename = req.setRenameFile();
+    rename.targetId = InodeId(InodeType::FILE, ShardId(3), 1);
+    rename.oldOwnerId = InodeId(InodeType::DIRECTORY, oldDir, 1);
+    rename.oldName = BincodeBytes("old");
+    rename.oldCreationTime = TernTime(1);
+    rename.newOwnerId = InodeId(InodeType::DIRECTORY, newDir, 1);
+    rename.newName = BincodeBytes("new");
+    return req;
+}
+
 // A rename whose final outstanding log entry answers the new edge's unlock.
 // Applying that entry advances it to unlocking the old edge.
 std::vector<LogsDBLogEntry> renameLog(TestDB& db, bool applyPrefix, int oldBootstraps = 0) {
@@ -79,15 +91,7 @@ std::vector<LogsDBLogEntry> renameLog(TestDB& db, bool applyPrefix, int oldBoots
             db.cdc->applyLogEntry(true, e, step, txnIds);
         }
     };
-    CDCReqContainer req;
-    auto& rename = req.setRenameFile();
-    rename.targetId = InodeId(InodeType::FILE, ShardId(3), 1);
-    rename.oldOwnerId = InodeId(InodeType::DIRECTORY, ShardId(1), 1);
-    rename.oldName = BincodeBytes("old");
-    rename.oldCreationTime = TernTime(1);
-    rename.newOwnerId = InodeId(InodeType::DIRECTORY, ShardId(2), 1);
-    rename.newName = BincodeBytes("new");
-    add(entry({req}, {}));
+    add(entry({renameFile(ShardId(1), ShardId(2))}, {}));
     auto answer = [&](const ShardRespContainer& resp) {
         CDCShardResp shardResp;
         shardResp.txnId = CDCTxnId(1);
@@ -131,6 +135,7 @@ struct TestServer {
     LogsDB logs;
     CDCOptions options{};
     UDPSocketPair shard;
+    UDPSocketPair client;
     AES128Key key;
     std::unique_ptr<CDCShared> shared;
     std::unique_ptr<CDCServer> server;
@@ -138,7 +143,8 @@ struct TestServer {
     TestServer(TestDB& db, bool noReplication = true) :
         db(db),
         logs(db.logger, db.xmon, *db.shared, ReplicaId(0), db.cdc->lastAppliedLogEntry(), noReplication, true, false),
-        shard(db.env, loopback())
+        shard(db.env, loopback()),
+        client(db.env, loopback())
     {
         options.shardTimeout = 1_hours;
         options.registryClientOptions.host = "127.0.0.1";
@@ -159,6 +165,16 @@ struct TestServer {
         sender.prepareOutgoingMessage(db.env, shard.addr(), 0, shared->socks[0].addr()[0],
             [&](BincodeBuf& buf) { msg.pack(buf, key); });
         sender.sendMessages(db.env, shard);
+    }
+
+    void request(uint64_t id, const CDCReqContainer& body) {
+        CDCReqMsg msg;
+        msg.id = id;
+        msg.body = body;
+        UDPSender sender;
+        sender.prepareOutgoingMessage(db.env, client.addr(), 0, shared->socks[0].addr()[0],
+            [&](BincodeBuf& buf) { msg.pack(buf); });
+        sender.sendMessages(db.env, client);
     }
 
     void tick() {
@@ -316,4 +332,50 @@ TEST_CASE("CDC re-election reuses indices discarded from its previous term") {
     }
     CHECK(writes == LogsDB::REPLICA_COUNT - 1);
     CHECK(server.takeShardRequests().empty());
+}
+
+TEST_CASE("CDC restart finishes a txn queued before it that fails at start") {
+    TestDB db;
+    _setCurrentTime(ternNow() + LogsDB::LEADER_INACTIVE_TIMEOUT + 1_ns);
+    {
+        TestServer old(db);
+        for (int i = 0; i < 3; ++i) {
+            old.tick();
+        }
+        REQUIRE(db.cdc->lastAppliedLogEntry() == 1);
+        old.request(1, renameFile(ShardId(1), ShardId(2)));
+        // Queued behind the first rename's lock on directory 1. A rename
+        // within one directory is rejected as soon as it starts.
+        old.request(2, renameFile(ShardId(1), ShardId(1)));
+        for (int i = 0; i < 3; ++i) {
+            old.tick();
+        }
+        REQUIRE(db.cdc->lastAppliedLogEntry() == 2);
+        REQUIRE(old.takeShardRequests().size() == 1);
+    }
+
+    TestServer server(db);
+    std::vector<CdcToShardReqMsg> sent;
+    for (int i = 0; i < 4; ++i) {
+        server.tick();
+        for (auto& request : server.takeShardRequests()) {
+            sent.emplace_back(std::move(request));
+        }
+    }
+    REQUIRE(db.cdc->lastAppliedLogEntry() == 3);
+    REQUIRE(sent.size() == 1);
+    REQUIRE(sent[0].body.kind() == ShardMessageKind::LOCK_CURRENT_EDGE);
+
+    // Failing the first rename releases the directory, so the second one
+    // starts and finishes in the same log entry.
+    CdcToShardRespMsg resp;
+    resp.id = sent[0].id;
+    resp.body.checkPointIdx = 0;
+    resp.body.resp.setError() = TernError::EDGE_NOT_FOUND;
+    server.send(resp);
+    for (int i = 0; i < 3; ++i) {
+        server.tick();
+        CHECK(server.takeShardRequests().empty());
+    }
+    CHECK(db.cdc->lastAppliedLogEntry() == 4);
 }

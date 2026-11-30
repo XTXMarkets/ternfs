@@ -804,7 +804,9 @@ private:
                 _packCDCResponse(inFlight->second.sockIx, inFlight->second.clientAddr, inFlight->second.kind, respMsg);
                 _inFlightCDCReqs.erase(InFlightCDCRequestKey(inFlight->second.cdcRequestId, inFlight->second.clientAddr));
             }
-            _inFlightTxns.erase(inFlight);
+            if (inFlight != _inFlightTxns.end()) {
+                _inFlightTxns.erase(inFlight);
+            }
             _updateInFlightTxns();
         }
         // in flight txns
