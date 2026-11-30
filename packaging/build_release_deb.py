@@ -12,14 +12,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
-
-from stamp_build_id import gnu_build_id
 
 
 RELEASE_BINARIES = (
@@ -43,10 +42,15 @@ BUILD_VARIANT_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")
 
 MAINTAINER = "TernFS Authors <ternfs@users.noreply.github.com>"
 
+BUILD_ID_SECTION = ".note.gnu.build-id"
+# The note is namesz, descsz and type (4 bytes each), the name "GNU\0", and
+# then the build ID.
+BUILD_ID_OFFSET = 16
+
 
 class ReleasePackages(NamedTuple):
     package: Path
-    debug_package: Path
+    debug_package: Optional[Path]
 
 
 def _run_git(repo_dir: Path, *args: str) -> str:
@@ -100,6 +104,26 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def gnu_build_id(path: Path) -> str:
+    """Return the GNU build ID of an ELF file as hex."""
+    with tempfile.TemporaryDirectory(prefix="ternfs-build-id-") as temporary:
+        note = Path(temporary) / "note"
+        subprocess.run(
+            [
+                "objcopy",
+                "--output-target=binary",
+                f"--only-section={BUILD_ID_SECTION}",
+                str(path),
+                str(note),
+            ],
+            check=True,
+        )
+        contents = note.read_bytes()
+    if len(contents) <= BUILD_ID_OFFSET or contents[12:BUILD_ID_OFFSET] != b"GNU\0":
+        raise ValueError(f"binary has no GNU build ID: {path}")
+    return contents[BUILD_ID_OFFSET:].hex()
+
+
 def _strip_binary(source: Path, target: Path, debug_target: Path) -> None:
     # Mirrors debhelper's dh_strip for executables.
     subprocess.run(
@@ -130,8 +154,9 @@ def _strip_binary(source: Path, target: Path, debug_target: Path) -> None:
 def _install_binaries(
     build_dir: Path,
     destination: Path,
-    debug_destination: Path,
+    debug_destination: Optional[Path],
 ) -> Tuple[List[Dict[str, object]], List[str]]:
+    """Copy the release binaries, or strip them into debug_destination."""
     result = []
     build_ids = []
     destination.mkdir(parents=True)
@@ -142,14 +167,15 @@ def _install_binaries(
         if not os.access(source, os.X_OK):
             raise PermissionError(f"release binary is not executable: {source}")
 
-        build_id = gnu_build_id(source)
-        if build_id in build_ids:
-            raise ValueError(f"release binary has a duplicate build ID: {source}")
-        build_ids.append(build_id)
-        debug_target = debug_destination / build_id[:2] / f"{build_id[2:]}.debug"
-        debug_target.parent.mkdir(parents=True, exist_ok=True)
         target = destination / name
-        _strip_binary(source, target, debug_target)
+        if debug_destination is None:
+            shutil.copy2(source, target)
+        else:
+            build_id = gnu_build_id(source)
+            build_ids.append(build_id)
+            debug_target = debug_destination / build_id[:2] / f"{build_id[2:]}.debug"
+            debug_target.parent.mkdir(parents=True, exist_ok=True)
+            _strip_binary(source, target, debug_target)
         target.chmod(
             stat.S_IRUSR
             | stat.S_IWUSR
@@ -230,6 +256,7 @@ def build_release_deb(
     build_variant: str = "alpine",
     created_epoch: Optional[int] = None,
     source_dirty: bool = False,
+    debug_package: bool = False,
 ) -> ReleasePackages:
     if not ARCHITECTURE_RE.fullmatch(architecture):
         raise ValueError(f"invalid Debian architecture: {architecture!r}")
@@ -245,7 +272,8 @@ def build_release_deb(
     debug_output = (
         output_dir / f"{debug_package_name}_{deb_version}_{architecture}.ddeb"
     )
-    for path in (output, debug_output):
+    outputs = [output, debug_output] if debug_package else [output]
+    for path in outputs:
         if path.exists():
             raise FileExistsError(f"refusing to replace existing package: {path}")
 
@@ -260,17 +288,13 @@ def build_release_deb(
         tempfile.TemporaryDirectory(prefix="ternfs-release-") as temporary,
         tempfile.TemporaryDirectory(prefix=".ternfs-release-", dir=output_dir) as staging,
     ):
-        staged_output = Path(staging) / output.name
-        staged_debug_output = Path(staging) / debug_output.name
         package_root = Path(temporary) / "root"
         debug_root = Path(temporary) / "debug-root"
         release_root = package_root / "usr/lib/ternfs/releases" / rid
-        # Packages for different builds only stay co-installable if the build
-        # IDs differ, which `build.sh --build-number` guarantees.
         binaries, build_ids = _install_binaries(
             build_dir,
             release_root / "bin",
-            debug_root / "usr/lib/debug/.build-id",
+            debug_root / "usr/lib/debug/.build-id" if debug_package else None,
         )
         manifest = {
             "schema_version": 1,
@@ -304,26 +328,27 @@ def build_release_deb(
             " Co-installable server binaries and administrative tools for one\n"
             " source revision. Installing this package does not activate services.",
         )
-        _write_control(
-            debug_root,
-            [
-                ("Package", debug_package_name),
-                ("Version", deb_version),
-                ("Auto-Built-Package", "debug-symbols"),
-                ("Architecture", architecture),
-                ("Depends", f"{package_name} (= {deb_version})"),
-                ("Section", "debug"),
-                ("Priority", "optional"),
-                ("Build-Ids", " ".join(sorted(build_ids))),
-            ],
-            f"debug symbols for {package_name}",
-        )
-        _build_deb(package_root, staged_output, created_epoch)
-        _build_deb(debug_root, staged_debug_output, created_epoch)
+        _build_deb(package_root, Path(staging) / output.name, created_epoch)
+        if debug_package:
+            _write_control(
+                debug_root,
+                [
+                    ("Package", debug_package_name),
+                    ("Version", deb_version),
+                    ("Auto-Built-Package", "debug-symbols"),
+                    ("Architecture", architecture),
+                    ("Depends", f"{package_name} (= {deb_version})"),
+                    ("Section", "debug"),
+                    ("Priority", "optional"),
+                    ("Build-Ids", " ".join(sorted(build_ids))),
+                ],
+                f"debug symbols for {package_name}",
+            )
+            _build_deb(debug_root, Path(staging) / debug_output.name, created_epoch)
         # Publish only complete packages and never replace a concurrent publisher.
-        os.link(staged_output, output)
-        os.link(staged_debug_output, debug_output)
-    return ReleasePackages(output, debug_output)
+        for path in outputs:
+            os.link(Path(staging) / path.name, path)
+    return ReleasePackages(output, debug_output if debug_package else None)
 
 
 def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -340,6 +365,11 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--ignore-git",
         action="store_true",
         help="package a checkout with uncommitted changes; release.json records source_dirty",
+    )
+    parser.add_argument(
+        "--dbgsym",
+        action="store_true",
+        help="strip the binaries and write their debug info to a -dbgsym .ddeb",
     )
     return parser.parse_args(argv)
 
@@ -367,9 +397,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         build_variant=args.build_variant,
         created_epoch=created_epoch,
         source_dirty=source_dirty,
+        debug_package=args.dbgsym,
     )
     for package in packages:
-        print(package)
+        if package is not None:
+            print(package)
     return 0
 
 

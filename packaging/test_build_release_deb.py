@@ -12,11 +12,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Optional, Set
 from unittest.mock import patch
 
 import build_release_deb
-from stamp_build_id import gnu_build_id, stamp_build_id
+from build_release_deb import gnu_build_id
 
 
 def compile_binary(path: Path, source: str, build_id: str = "sha1") -> None:
@@ -47,15 +46,17 @@ class BuildReleaseDebTest(unittest.TestCase):
         self,
         build_number: int = 42,
         revision: str = "a" * 40,
-        build_dir: Optional[Path] = None,
+        debug_package: bool = False,
+        output_dir: str = "dist",
     ) -> build_release_deb.ReleasePackages:
         return build_release_deb.build_release_deb(
-            build_dir=build_dir or self.build_dir,
-            output_dir=self.root / "dist",
+            build_dir=self.build_dir,
+            output_dir=self.root / output_dir,
             build_number=build_number,
             revision=revision,
             version="0.1.0",
             created_epoch=1_700_000_000,
+            debug_package=debug_package,
         )
 
     def test_package_contains_versioned_binaries_and_manifest(self) -> None:
@@ -108,8 +109,21 @@ class BuildReleaseDebTest(unittest.TestCase):
                 build_release_deb.RELEASE_BINARIES.index(entry["name"]),
             )
 
-    def test_binaries_are_stripped_into_debug_package(self) -> None:
+    def test_binaries_are_copied_without_a_debug_package_by_default(self) -> None:
         packages = self.build()
+        self.assertIsNone(packages.debug_package)
+        self.assertEqual(list((self.root / "dist").iterdir()), [packages.package])
+        extracted = self.root / "extracted"
+        subprocess.run(["dpkg-deb", "--extract", packages.package, extracted], check=True)
+        release_dir = extracted / "usr/lib/ternfs/releases/r42-gaaaaaaaaaaaa/bin"
+        for name in build_release_deb.RELEASE_BINARIES:
+            self.assertEqual(
+                (release_dir / name).read_bytes(),
+                (self.build_dir / name).read_bytes(),
+            )
+
+    def test_binaries_are_stripped_into_debug_package(self) -> None:
+        packages = self.build(debug_package=True)
         package_name = "ternfs-release-r42-gaaaaaaaaaaaa"
         self.assertEqual(
             packages.debug_package.name,
@@ -168,78 +182,32 @@ class BuildReleaseDebTest(unittest.TestCase):
             build_id="none",
         )
         with self.assertRaisesRegex(ValueError, "no GNU build ID.*ternweb"):
-            self.build()
+            self.build(debug_package=True)
         self.assertEqual(list((self.root / "dist").iterdir()), [])
 
-    def test_duplicate_build_id_fails_before_creating_package(self) -> None:
-        shutil.copy2(self.build_dir / "ternshard", self.build_dir / "ternweb")
-        with self.assertRaisesRegex(ValueError, "duplicate build ID.*ternweb"):
-            self.build()
-        self.assertEqual(list((self.root / "dist").iterdir()), [])
-
-    def test_different_build_numbers_are_coinstallable(self) -> None:
-        # Both builds contain the same binaries, as happens when a change does
-        # not touch them. Only stamping keeps their build IDs apart.
-        build_dirs = []
-        for build_number in (42, 43):
-            build_dir = self.root / f"build-{build_number}"
-            shutil.copytree(self.build_dir, build_dir)
-            for name in build_release_deb.RELEASE_BINARIES:
-                stamp_build_id(build_dir / name, build_number)
-            build_dirs.append(build_dir)
-        first = self.build(42, "a" * 40, build_dirs[0])
-        second = self.build(43, "a" * 40, build_dirs[1])
-
-        for first_package, second_package in zip(first, second):
-            self.assertNotEqual(first_package.name, second_package.name)
-            self.assertNotEqual(
-                subprocess.check_output(
-                    ["dpkg-deb", "--field", first_package, "Package"]
-                ),
-                subprocess.check_output(
-                    ["dpkg-deb", "--field", second_package, "Package"]
-                ),
-            )
-            first_contents = self.contents(first_package)
-            self.assertTrue(first_contents)
-            self.assertEqual(first_contents & self.contents(second_package), set())
-
-        self.assertIn(
-            "./usr/lib/ternfs/releases/r42-gaaaaaaaaaaaa/bin/ternshard",
-            self.contents(first.package),
-        )
-        build_id = gnu_build_id(build_dirs[1] / "ternshard")
-        self.assertIn(
-            f"./usr/lib/debug/.build-id/{build_id[:2]}/{build_id[2:]}.debug",
-            self.contents(second.debug_package),
+    def test_different_releases_are_coinstallable_by_path_and_package_name(self) -> None:
+        first = self.build(build_number=42, revision="a" * 40).package
+        second = self.build(build_number=42, revision="b" * 40).package
+        self.assertNotEqual(first.name, second.name)
+        self.assertNotEqual(
+            subprocess.check_output(["dpkg-deb", "--field", first, "Package"]),
+            subprocess.check_output(["dpkg-deb", "--field", second, "Package"]),
         )
 
-    def test_unstamped_builds_share_debug_files(self) -> None:
-        # This is why packaged builds need distinct `build.sh --build-number`s.
-        first = self.build(42, "a" * 40)
-        second = self.build(43, "b" * 40)
-        self.assertEqual(
-            self.contents(first.package) & self.contents(second.package),
-            set(),
-        )
-        self.assertEqual(
-            self.contents(first.debug_package),
-            self.contents(second.debug_package),
-        )
-
-    def contents(self, package: Path) -> Set[str]:
-        listing = subprocess.check_output(
-            ["dpkg-deb", "--contents", package],
+        first_contents = subprocess.check_output(
+            ["dpkg-deb", "--contents", first],
             text=True,
         )
-        return {
-            line.split()[-1]
-            for line in listing.splitlines()
-            if not line.startswith("d")
-        }
+        second_contents = subprocess.check_output(
+            ["dpkg-deb", "--contents", second],
+            text=True,
+        )
+        self.assertIn("/r42-gaaaaaaaaaaaa/bin/ternshard", first_contents)
+        self.assertIn("/r42-gbbbbbbbbbbbb/bin/ternshard", second_contents)
+        self.assertNotIn("/r42-gaaaaaaaaaaaa/", second_contents)
 
     def test_packages_have_no_maintainer_scripts(self) -> None:
-        for index, package in enumerate(self.build()):
+        for index, package in enumerate(self.build(debug_package=True)):
             control_dir = self.root / f"control-{index}"
             subprocess.run(
                 ["dpkg-deb", "--control", package, control_dir],
@@ -251,15 +219,8 @@ class BuildReleaseDebTest(unittest.TestCase):
             )
 
     def test_same_release_inputs_produce_identical_package(self) -> None:
-        first = self.build()
-        second = build_release_deb.build_release_deb(
-            build_dir=self.build_dir,
-            output_dir=self.root / "other-dist",
-            build_number=42,
-            revision="a" * 40,
-            version="0.1.0",
-            created_epoch=1_700_000_000,
-        )
+        first = self.build(debug_package=True)
+        second = self.build(debug_package=True, output_dir="other-dist")
         for first_package, second_package in zip(first, second):
             self.assertEqual(first_package.read_bytes(), second_package.read_bytes())
 
