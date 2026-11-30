@@ -64,13 +64,6 @@ packages without modifying their contents. The debug package uses Ubuntu's
 separate debug component or repository. Install it with apt or `dpkg -i` only
 on hosts where you need symbols.
 
-A binary that a change does not touch is byte-identical across builds and keeps
-its build ID, so the debug symbol packages of two releases can contain the same
-file. dpkg then refuses to install both. To have symbols for many releases on a
-host, serve the debug files with debuginfod instead: its clients fetch
-`<url>/buildid/<build-id>/debuginfo`, and a build ID shared by two releases
-needs only one copy.
-
 ## Release Selection
 
 Your deployment automation should separate package installation from release
