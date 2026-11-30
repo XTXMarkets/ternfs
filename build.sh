@@ -14,7 +14,6 @@ usage() {
     exit 2
 }
 
-# Keep the original arguments for the container re-exec below.
 args=("$@")
 parsed=$(getopt --options '' --longoptions build-number: --name "$0" -- "$@") || usage
 eval set -- "$parsed"
@@ -87,7 +86,7 @@ case $build_variant in
     *) cmake_build_type=$build_variant ;;
 esac
 static_flag=""
-if [ "$is_static_build" = "true" ]; then
+if $is_static_build; then
     static_flag="--static"
 fi
 
