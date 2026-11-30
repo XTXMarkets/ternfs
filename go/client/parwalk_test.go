@@ -358,3 +358,93 @@ func TestParwalkReadDirErrors(t *testing.T) {
 		})
 	}
 }
+
+// parwalkLookupDirs serves Lookup from memory and counts the lookups of each
+// name.
+type parwalkLookupDirs struct {
+	dirs    parwalkTestDirs
+	mu      sync.Mutex
+	lookups map[string]int
+}
+
+func (dirs *parwalkLookupDirs) ShardRequest(_ *log.Logger, _ msgs.ShardId, req msgs.ShardRequest, resp msgs.ShardResponse) error {
+	lookup := req.(*msgs.LookupReq)
+	dirs.mu.Lock()
+	dirs.lookups[lookup.Name]++
+	dirs.mu.Unlock()
+	for _, e := range dirs.dirs[lookup.DirId] {
+		if e.Name == lookup.Name {
+			*resp.(*msgs.LookupResp) = msgs.LookupResp{TargetId: e.TargetId, CreationTime: e.CreationTime}
+			return nil
+		}
+	}
+	return msgs.NAME_NOT_FOUND
+}
+
+func (dirs *parwalkLookupDirs) fullReadDir(*log.Logger, msgs.InodeId, msgs.FullReadDirFlags, string, msgs.TernTime) (*msgs.FullReadDirResp, error) {
+	panic("snapshot walks are not served")
+}
+
+func TestParwalkResolveRoots(t *testing.T) {
+	// /calib/NY/root0 .. /calib/NY/root299 and /calib/LN/root300 .. /calib/LN/root399
+	dirs := parwalkTestDirs{msgs.ROOT_DIR_INODE_ID: nil}
+	calib := dirs.add(msgs.ROOT_DIR_INODE_ID, "calib", msgs.DIRECTORY, 3)
+	venues := map[string]msgs.InodeId{
+		"NY": dirs.add(calib, "NY", msgs.DIRECTORY, 4),
+		"LN": dirs.add(calib, "LN", msgs.DIRECTORY, 5),
+	}
+	var roots []string
+	var want []parwalkSeed
+	for i := range 400 {
+		venue := "NY"
+		if i >= 300 {
+			venue = "LN"
+		}
+		name := fmt.Sprintf("root%d", i)
+		id := dirs.add(venues[venue], name, msgs.DIRECTORY, msgs.ShardId(i))
+		roots = append(roots, "/calib/"+venue+"/"+name)
+		want = append(want, parwalkSeed{parentId: venues[venue], parentPath: "/calib/" + venue, name: name, rootId: id})
+	}
+	roots = append(roots, "/")
+	want = append(want, parwalkSeed{parentId: msgs.NULL_INODE_ID, parentPath: "/", name: "/", rootId: msgs.ROOT_DIR_INODE_ID})
+
+	client := &parwalkLookupDirs{dirs: dirs, lookups: map[string]int{}}
+	seeds, err := parwalkResolveRoots(t.Context(), nil, client, roots, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seeds, want) {
+		t.Errorf("seeds differ from the roots given:\n got %v\nwant %v", seeds, want)
+	}
+	for _, name := range []string{"calib", "NY", "LN", "root0", "root399"} {
+		if client.lookups[name] != 1 {
+			t.Errorf("%q looked up %d times, want once", name, client.lookups[name])
+		}
+	}
+}
+
+func TestParwalkResolveRootsMissing(t *testing.T) {
+	dirs := parwalkTestDirs{msgs.ROOT_DIR_INODE_ID: nil}
+	calib := dirs.add(msgs.ROOT_DIR_INODE_ID, "calib", msgs.DIRECTORY, 3)
+	var roots []string
+	for i := range 100 {
+		dirs.add(calib, fmt.Sprintf("root%d", i), msgs.DIRECTORY, 4)
+		roots = append(roots, fmt.Sprintf("/calib/root%d", i))
+	}
+	for _, test := range []struct {
+		root string
+		want error
+	}{
+		{"/calib/missing", msgs.NAME_NOT_FOUND},
+		{"/missing/root", msgs.NAME_NOT_FOUND},
+	} {
+		client := &parwalkLookupDirs{dirs: dirs, lookups: map[string]int{}}
+		_, err := parwalkResolveRoots(t.Context(), nil, client, append(slices.Clone(roots), test.root), 8)
+		if !errors.Is(err, test.want) || err.Error() != fmt.Sprintf("resolve %q: %v", test.root, test.want) {
+			t.Errorf("root %q: error = %v, want %v", test.root, err, test.want)
+		}
+	}
+	if _, err := parwalkResolveRoots(t.Context(), nil, &parwalkLookupDirs{dirs: dirs}, []string{"calib"}, 8); err == nil {
+		t.Error("relative root resolved")
+	}
+}

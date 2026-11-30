@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"path"
 	"sync"
+	"sync/atomic"
 
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	"github.com/XTXMarkets/ternfs/go/msgs"
@@ -311,9 +312,10 @@ func ParwalkFromInode(
 
 // ParwalkMany walks several roots through a single shared 256×WorkersPerShard
 // goroutine pool. Roots are resolved up front (so a typo in any root fails
-// fast) and then seeded one after another into the same pool, so the workers
-// servicing one shard process edges from every root concurrently rather than
-// idling between roots.
+// fast), on as many goroutines as the walk has workers, and then seeded one
+// after another into the same pool, so the workers servicing one shard
+// process edges from every root concurrently rather than idling between
+// roots.
 //
 // The callback contract is identical to Parwalk; callers that want to know
 // which root an edge belongs to can derive it from the parentPath argument.
@@ -325,25 +327,117 @@ func ParwalkMany(
 	roots []string,
 	callback func(ctx context.Context, parent msgs.InodeId, parentPath string, name string, creationTime msgs.TernTime, id msgs.InodeId, current bool, owned bool) error,
 ) error {
-	seeds := make([]parwalkSeed, 0, len(roots))
-	for _, root := range roots {
-		if err := context.Cause(ctx); err != nil {
-			return err
-		}
-		rootId, creationTime, parentId, err := client.ResolvePathWithParent(log, root)
-		if err != nil {
-			return fmt.Errorf("resolve %q: %w", root, err)
-		}
-		parentPath, name := parwalkSplitRoot(root)
-		seeds = append(seeds, parwalkSeed{
-			parentId:     parentId,
-			parentPath:   parentPath,
-			name:         name,
-			creationTime: creationTime,
-			rootId:       rootId,
-		})
+	seeds, err := parwalkResolveRoots(ctx, log, client, roots, 256*options.WorkersPerShard)
+	if err != nil {
+		return err
 	}
 	return parwalkRunWithSeeds(ctx, log, client, options, callback, seeds)
+}
+
+// parwalkResolveRoots resolves roots on up to `workers` goroutines and returns
+// their seeds in the order given. The first failure stops the resolution and
+// is returned.
+func parwalkResolveRoots(
+	ctx context.Context,
+	log *log.Logger,
+	client parwalkClient,
+	roots []string,
+	workers int,
+) ([]parwalkSeed, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	dirs := parwalkDirs{entries: map[string]*parwalkDir{}}
+	seeds := make([]parwalkSeed, len(roots))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(workers, len(roots)) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(roots) || context.Cause(ctx) != nil {
+					return
+				}
+				seed, err := dirs.resolveRoot(log, client, roots[i])
+				if err != nil {
+					cancel(fmt.Errorf("resolve %q: %w", roots[i], err))
+					return
+				}
+				seeds[i] = seed
+			}
+		})
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return seeds, nil
+}
+
+// parwalkDirs holds the directories above the roots, which roots usually
+// share, so that each is looked up once however many roots it holds.
+type parwalkDirs struct {
+	mu      sync.Mutex
+	entries map[string]*parwalkDir
+}
+
+type parwalkDir struct {
+	once sync.Once
+	id   msgs.InodeId
+	err  error
+}
+
+func (dirs *parwalkDirs) resolveRoot(log *log.Logger, client parwalkClient, root string) (parwalkSeed, error) {
+	if !path.IsAbs(root) {
+		return parwalkSeed{}, fmt.Errorf("expected absolute path, got '%v'", root)
+	}
+	parentPath, name := parwalkSplitRoot(root)
+	if path.Clean(root) == "/" {
+		return parwalkSeed{parentId: msgs.NULL_INODE_ID, parentPath: parentPath, name: name, rootId: msgs.ROOT_DIR_INODE_ID}, nil
+	}
+	parentId, err := dirs.dir(log, client, parentPath)
+	if err != nil {
+		return parwalkSeed{}, err
+	}
+	resp := msgs.LookupResp{}
+	if err := client.ShardRequest(log, parentId.Shard(), &msgs.LookupReq{DirId: parentId, Name: name}, &resp); err != nil {
+		return parwalkSeed{}, err
+	}
+	return parwalkSeed{
+		parentId:     parentId,
+		parentPath:   parentPath,
+		name:         name,
+		creationTime: resp.CreationTime,
+		rootId:       resp.TargetId,
+	}, nil
+}
+
+// dir resolves a clean absolute directory path, sharing the lookup with any
+// other root under the same directory.
+func (dirs *parwalkDirs) dir(log *log.Logger, client parwalkClient, dirPath string) (msgs.InodeId, error) {
+	if dirPath == "/" {
+		return msgs.ROOT_DIR_INODE_ID, nil
+	}
+	dirs.mu.Lock()
+	d, ok := dirs.entries[dirPath]
+	if !ok {
+		d = &parwalkDir{}
+		dirs.entries[dirPath] = d
+	}
+	dirs.mu.Unlock()
+	d.once.Do(func() {
+		parent, err := dirs.dir(log, client, path.Dir(dirPath))
+		if err != nil {
+			d.err = err
+			return
+		}
+		resp := msgs.LookupResp{}
+		if err := client.ShardRequest(log, parent.Shard(), &msgs.LookupReq{DirId: parent, Name: path.Base(dirPath)}, &resp); err != nil {
+			d.err = err
+			return
+		}
+		d.id = resp.TargetId
+	})
+	return d.id, d.err
 }
 
 // The parent path and name a root's own edge is reported with. The root is
