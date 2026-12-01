@@ -10,8 +10,8 @@ import (
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
+	"math/rand/v2"
 	"strings"
 	"sync"
 )
@@ -99,7 +99,7 @@ func (files *fileHistoryFiles) deleteFile(name string) {
 	delete(files.byName, name)
 }
 
-func genCreateFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles) fileHistoryCreateFile {
+func genCreateFile(filePrefix string, rand *rand.Rand, files *fileHistoryFiles) fileHistoryCreateFile {
 	var name string
 	for {
 		name = fmt.Sprintf("%s%x", filePrefix, rand.Uint32())
@@ -113,12 +113,12 @@ func genCreateFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles
 	}
 }
 
-func genDeleteFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles) fileHistoryDeleteFile {
+func genDeleteFile(filePrefix string, rand *rand.Rand, files *fileHistoryFiles) fileHistoryDeleteFile {
 	file := &files.files[int(rand.Uint32())%len(files.files)]
 	return fileHistoryDeleteFile{name: file.name}
 }
 
-func genRenameFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles) fileHistoryRenameFile {
+func genRenameFile(filePrefix string, rand *rand.Rand, files *fileHistoryFiles) fileHistoryRenameFile {
 	oldName := genDeleteFile(filePrefix, rand, files).name
 	newName := genCreateFile(filePrefix, rand, files).name
 	return fileHistoryRenameFile{
@@ -127,7 +127,7 @@ func genRenameFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles
 	}
 }
 
-func genRenameOverrideFile(filePrefix string, rand *wyhash.Rand, files *fileHistoryFiles) fileHistoryRenameFile {
+func genRenameOverrideFile(filePrefix string, rand *rand.Rand, files *fileHistoryFiles) fileHistoryRenameFile {
 	oldName := genDeleteFile(filePrefix, rand, files).name
 	newName := genDeleteFile(filePrefix, rand, files).name
 	if oldName == newName {
@@ -273,7 +273,7 @@ func fileHistoryStepSingle(log *log.Logger, client *client.Client, dirInfoCache 
 		files:  []fileHistoryFile{},
 		byName: make(map[string]int),
 	}
-	rand := wyhash.New(seed)
+	rand := rand.New(rand.NewPCG(seed, 0))
 	for stepIx := 0; stepIx < opts.steps; stepIx++ {
 		if stepIx%opts.checkpointEvery == 0 {
 			log.Info("%v: reached checkpoint at step %v", filePrefix, stepIx)

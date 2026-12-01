@@ -7,7 +7,6 @@ package main
 import (
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"os"
 	"os/exec"
 	"path"
@@ -42,10 +41,10 @@ func rsyncTest(
 		}
 	}
 	// create files
-	rand := wyhash.New(0)
+	rand := newChaCha8(0)
 	buf := []byte{}
 	for i := 0; i < int(opts.numFiles); i++ {
-		dirIx := rand.Uint32() % (opts.numDirs + 1)
+		dirIx := uint32(rand.Uint64()) % (opts.numDirs + 1)
 		var dir string
 		if dirIx == 0 {
 			dir = tmpDir1

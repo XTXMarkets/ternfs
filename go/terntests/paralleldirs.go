@@ -9,9 +9,9 @@ import (
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,7 +68,7 @@ func parallelDirsTest(
 		allCreated[tid] = make(map[string]struct{})
 		go func() {
 			defer func() { lrecover.HandleRecoverChan(log, terminateChan, recover()) }()
-			rand := wyhash.New(uint64(tid))
+			rand := rand.New(rand.NewPCG(uint64(tid), 0))
 			for i := 0; i < opts.actionsPerThread; i++ {
 				which := rand.Float64()
 				// we mostly issue creates since only one dir rename
