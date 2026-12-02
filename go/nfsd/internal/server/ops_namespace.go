@@ -187,7 +187,7 @@ func (s *Server) opLookupp(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32
 	id, err := s.fs.LookupParent(st.currentID)
 	if err != nil {
 		r := w.AppendResarray_Lookupp()
-		status := s.errToNFS(err)
+		status := s.handleErrToNFS(err)
 		return finishStatusResponse(&r, status)
 	}
 	st.setCurrentFH(id)

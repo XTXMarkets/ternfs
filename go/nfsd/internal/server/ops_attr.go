@@ -53,7 +53,7 @@ func (s *Server) opGetattr(args nfs4.GETATTR4args, st *compoundState, w *nfs4.CO
 		// compound until the backend answers.
 		status := nfs4.NFS4ERR_DELAY
 		if !vfs.IsTransientBackendError(err) {
-			status = s.errToNFS(err)
+			status = s.handleErrToNFS(err)
 		}
 		return finishDefaultResponse(w, ew.Finish(), status)
 	}
@@ -290,7 +290,7 @@ func (s *Server) opSetattr(args nfs4.SETATTR4args, st *compoundState, w *nfs4.CO
 						// Setting times again is harmless: the client retries.
 						return setattrReply(nfs4.NFS4ERR_DELAY, attrMask{})
 					}
-					return setattrReply(nfs4.NFS4ERR_IO, attrMask{})
+					return setattrReply(s.handleErrToNFS(err), attrMask{})
 				}
 			}
 		}
@@ -342,7 +342,7 @@ func (s *Server) opVerify(args nfs4.VERIFY4args, st *compoundState, w *nfs4.COMP
 func (s *Server) verifyAttrs(id, dataID vfs.InodeID, supplied nfs4.Fattr4) (bool, uint32) {
 	ni, err := s.stat(dataID)
 	if err != nil {
-		return false, s.errToNFS(err)
+		return false, s.handleErrToNFS(err)
 	}
 
 	mask := parseBitmap(supplied.Attrmask())
