@@ -15,6 +15,61 @@ import (
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
+func TestAccessAboveExport(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.MkdirAll(filepath.Join(root, "projects/alpha/subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(fs, newTestStaging(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, cleanup := serveTestServer(t, srv)
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	setupClient(t, conn, &xid)
+
+	const read = nfs4.ACCESS4_READ | nfs4.ACCESS4_LOOKUP
+	const all = read | nfs4.ACCESS4_MODIFY | nfs4.ACCESS4_EXTEND | nfs4.ACCESS4_DELETE
+	for _, tc := range []struct {
+		path []string
+		want uint32
+	}{
+		{nil, read},
+		{[]string{"projects"}, read},
+		{[]string{"projects", "alpha"}, all},
+		{[]string{"projects", "alpha", "subdir"}, all},
+	} {
+		res := sendCompound(t, conn, xid, func(w *nfs4.COMPOUND4argsWriter) {
+			w.AppendArgarray_Putrootfh()
+			for _, name := range tc.path {
+				lw := w.AppendArgarray_Lookup()
+				lw.Resume(lw.StartObjname().SetData([]byte(name)).Finish())
+				w.Resume(lw.Finish())
+			}
+			aw := w.AppendArgarray_Access()
+			aw.SetAccess(all)
+		})
+		xid++
+		iter := expectOK(t, res)
+		nextOp(t, &iter) // PUTROOTFH
+		for range tc.path {
+			nextOp(t, &iter) // LOOKUP
+		}
+		ok := nextOp(t, &iter).Value().AsACCESS4resEntry().Value().AsACCESS4resok()
+		if ok.Supported() != all || ok.Access() != tc.want {
+			t.Errorf("ACCESS %v: supported %#x, granted %#x; want %#x, %#x",
+				tc.path, ok.Supported(), ok.Access(), all, tc.want)
+		}
+	}
+}
+
 // A backend that does not answer a GETATTR in time gets DELAY, not IO.
 // Linux closes a read open with PUTFH GETATTR CLOSE and forgets the
 // stateid when that compound fails with IO, so an IO answer would leave the
