@@ -143,7 +143,7 @@ func (s *Server) opRead(args nfs4.READ4args, st *compoundState, w *nfs4.COMPOUND
 	}
 	if err != nil {
 		ew := w.AppendResarray_Read()
-		status := s.errToNFS(err)
+		status := s.handleErrToNFS(err)
 		return finishDefaultResponse(w, ew.Finish(), status)
 	}
 	ew := w.AppendResarray_Read()
@@ -195,7 +195,7 @@ func (s *Server) opReaddir(args nfs4.READDIR4args, st *compoundState, w *nfs4.CO
 			ni, err := s.fs.Stat(st.currentID)
 			if err != nil {
 				ew := w.AppendResarray_Readdir()
-				status := s.errToNFS(err)
+				status := s.handleErrToNFS(err)
 				return finishDefaultResponse(w, ew.Finish(), status)
 			}
 			var expectedVerf [8]byte
@@ -295,7 +295,7 @@ func (s *Server) opReaddir(args nfs4.READDIR4args, st *compoundState, w *nfs4.CO
 
 	e, more, err := nextEntry()
 	if err != nil {
-		return fail(s.errToNFS(err))
+		return fail(s.handleErrToNFS(err))
 	}
 	if maxBudget < 0 {
 		return fail(nfs4.NFS4ERR_TOOSMALL)
@@ -330,7 +330,7 @@ func (s *Server) opReaddir(args nfs4.READDIR4args, st *compoundState, w *nfs4.CO
 		e, more, err = nextEntry()
 		if err != nil {
 			*w = start
-			return fail(s.errToNFS(err))
+			return fail(s.handleErrToNFS(err))
 		}
 		next := 1 - cur
 		if more {
@@ -362,7 +362,7 @@ func (s *Server) opReadlink(st *compoundState, w *nfs4.COMPOUND4resWriter) uint3
 	target, err := s.fs.Readlink(st.currentID)
 	if err != nil {
 		ew := w.AppendResarray_Readlink()
-		status := s.errToNFS(err)
+		status := s.handleErrToNFS(err)
 		return finishDefaultResponse(w, ew.Finish(), status)
 	}
 	if len(target) > 64<<10 {
