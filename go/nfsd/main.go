@@ -76,7 +76,7 @@ func main() {
 		os.Exit(1)
 	}
 	if n := writersAboveExports(exported, ss); n > 0 {
-		slogger.Error("staging holds writers in directories above the exports, which refuse every change; start the server without these exports to publish them",
+		slogger.Error(`staging holds writers in directories above the exports, which refuse every change; start the server with "exports": [{"path": "/"}] to publish them`,
 			"path", cfg.Staging, "writers", n)
 		os.Exit(1)
 	}

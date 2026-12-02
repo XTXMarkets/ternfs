@@ -6,6 +6,8 @@ package server
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,61 @@ import (
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
+
+func TestReaddirSkipsHiddenExportPages(t *testing.T) {
+	root := t.TempDir()
+	for i := range 50 {
+		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("dir-%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inner := vfs.NewLocalTernVFS(root)
+	// Export only the last directory in the backend's hash order, leaving
+	// several complete pages hidden before the one visible entry.
+	var name string
+	for cursor := uint64(0); ; {
+		entries, next, err := inner.Readdir(inner.RootID(), cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name = entries[len(entries)-1].Name
+		if next == 0 {
+			break
+		}
+		cursor = next
+	}
+	fs, err := vfs.NewExportedTernVFS(inner, []string{"/" + name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, next, err := fs.Readdir(fs.RootID(), 0); err != nil || len(entries) != 0 || next == 0 {
+		t.Fatalf("first backend page: %v, next %d, err %v; want empty with a continuation", entries, next, err)
+	}
+	_, addr, cleanup := startTestServerWithVFS(t, fs)
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+
+	res := sendCompound(t, conn, 1, func(w *nfs4.COMPOUND4argsWriter) {
+		w.AppendArgarray_Putrootfh()
+		rw := w.AppendArgarray_Readdir()
+		rw.SetDircount(4096)
+		rw.SetMaxcount(4096)
+		bits := rw.StartAttrRequest()
+		rw.Resume(bits.Finish())
+		w.Resume(rw.Finish())
+	})
+	iter := expectOK(t, res)
+	nextOp(t, &iter) // PUTROOTFH
+	reply := nextOp(t, &iter).Value().AsREADDIR4resEntry().Value().AsREADDIR4resok().Reply()
+	if reply.Eof() != nfs4.TRUE || reply.EntriesPresent() != nfs4.TRUE {
+		t.Fatal("READDIR must return the exported entry and EOF")
+	}
+	entry := reply.Entries().AsEntry4()
+	if string(entry.Name().Data()) != name || entry.NextentryPresent() != nfs4.FALSE {
+		t.Fatalf("READDIR returned %q, next entry %d; want only %q", entry.Name().Data(), entry.NextentryPresent(), name)
+	}
+}
 
 // pagedVFS serves a large directory in MTU-bounded pages, like
 // RemoteTernVFS: each page decodes fresh names, and every entry has a name of

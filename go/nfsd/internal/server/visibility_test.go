@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -279,6 +280,41 @@ func (fs *visibilityFailureVFS) LinkFile(id vfs.InodeID, cookie vfs.Cookie, dirI
 		return errors.New("injected empty publication failure")
 	}
 	return fs.LocalTernVFS.LinkFile(id, cookie, dirID, name, data)
+}
+
+func TestOpenAboveExportConstructsNothing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.MkdirAll(filepath.Join(root, "projects/alpha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inner := &visibilityFailureVFS{LocalTernVFS: vfs.NewLocalTernVFS(root)}
+	fs, err := vfs.NewExportedTernVFS(inner, []string{"/projects/alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, addr, cleanup := startTestServerWithVFS(t, fs)
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	clientID := setupClient(t, conn, &xid)
+
+	status, _, _, _ := openFileForOwner(t, conn, &xid, clientID, "creator", "forbidden",
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, true, false)
+	if status != nfs4.NFS4ERR_ROFS {
+		t.Fatalf("OPEN above export: %s, want NFS4ERR_ROFS", nfs4.Nfsstat4Name(status))
+	}
+	// Join the connection handler before reading its construction count.
+	cleanup()
+	if inner.constructs != 0 {
+		t.Errorf("refused OPEN constructed %d backend transients", inner.constructs)
+	}
+	if n := inner.TransientCount(); n != 0 {
+		t.Errorf("refused OPEN left %d backend transients", n)
+	}
+	if n := len(srv.stagingStore.Entries()); n != 0 {
+		t.Errorf("refused OPEN left %d staging entries", n)
+	}
 }
 
 func TestFailedCreationDoesNotPublishEmptyVersion(t *testing.T) {
