@@ -1172,11 +1172,9 @@ func (c *Client) SetBlockTimeouts(t *timing.ReqTimeouts) {
 	c.blockTimeout = t
 }
 
-// Extra sockets cost three mostly idle goroutines each, and are only used
-// when the first ones have requests waiting to be sent.
-const defaultMetadataSocketCount = 4
-
-// Set how many sockets shard and CDC requests are sent through.
+// Set how many sockets shard and CDC requests are sent through. A client
+// starts with one. Each extra socket costs three mostly idle goroutines, and
+// is only used when the others have requests waiting to be sent.
 // This is only safe to use during initialization.
 func (c *Client) SetMetadataSocketCount(log *log.Logger, count int) error {
 	if count < 1 {
@@ -1242,10 +1240,7 @@ func NewClientDirectNoAddrs(
 	c.shardTimeout = &DefaultShardTimeout
 	c.cdcTimeout = &DefaultCDCTimeout
 	c.blockTimeout = &DefaultBlockTimeout
-	if err := c.SetMetadataSocketCount(log, defaultMetadataSocketCount); err != nil {
-		for _, cm := range c.metadataSockets {
-			cm.close()
-		}
+	if err := c.SetMetadataSocketCount(log, 1); err != nil {
 		return nil, err
 	}
 	// Ideally, for write/fetch we'd want to have one socket
