@@ -144,6 +144,16 @@ func (s *Server) errToNFS(err error) uint32 {
 	return nfs4.NFS4ERR_IO
 }
 
+// handleErrToNFS maps an error from an operation on the current
+// filehandle's own inode. Not-exist there means the inode is gone, so the
+// handle is stale (RFC 8881 section 15.1.2.7); NOENT is for a missing name.
+func (s *Server) handleErrToNFS(err error) uint32 {
+	if status := s.errToNFS(err); status != nfs4.NFS4ERR_NOENT {
+		return status
+	}
+	return nfs4.NFS4ERR_STALE
+}
+
 // Time helper.
 func timeToNFS(t time.Time) (int64, uint32) {
 	return t.Unix(), uint32(t.Nanosecond())
