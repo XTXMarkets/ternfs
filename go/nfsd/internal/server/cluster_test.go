@@ -2151,3 +2151,47 @@ func TestTernScrapAndStatResolveCandidate(t *testing.T) {
 		t.Errorf("the name holds %v, want the replacement %v", cur, r)
 	}
 }
+
+// Stat of a transient on a real shard reports not-exist: once constructed,
+// once an upload has added spans to it, and once it is scrapped. A staging
+// inode handed out during an upload that never linked answers STALE to
+// GETATTR and OPEN through this once its staging has gone.
+func TestTernStatOfTransient(t *testing.T) {
+	c, err := client.NewClient(ternLogger, nil, registryAddr, msgs.AddrsInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fs := vfs.NewRemoteTernVFS(c, ternLogger, bufpool.NewBufPool())
+	root := fs.RootID()
+	const dirName = "transient-stat-dir"
+	if _, err := fs.Mkdir(root, dirName); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if edge, err := fs.LookupEdge(root, dirName); err == nil {
+			_ = fs.RemoveEdge(root, dirName, edge)
+		}
+	}()
+	id, cookie, err := fs.ConstructFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := func(when string) {
+		t.Helper()
+		if _, err := fs.Stat(id); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Stat of a transient %s: %v, want not-exist", when, err)
+		}
+	}
+	stat("once constructed")
+	// The upload applies and the link is refused, since the name is a
+	// directory.
+	if err := fs.LinkFile(id, cookie, root, dirName, bytes.NewReader(bytes.Repeat([]byte("x"), 300<<10))); err == nil {
+		t.Fatal("a file was linked over a directory")
+	}
+	stat("holding spans")
+	if err := fs.ScrapFile(id, cookie); err != nil {
+		t.Fatalf("ScrapFile of the transient: %v", err)
+	}
+	stat("once scrapped")
+}
