@@ -2,10 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// These tests send requests from several goroutines at once, which races on
-// the retry jitter's random number generator in timing.ReqTimeouts.
-//go:build !race
-
 package client
 
 import (

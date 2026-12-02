@@ -246,15 +246,11 @@ type metadataSocket interface {
 	Close() error
 }
 
-// A metadata socket has a goroutine sending requests, one reading responses,
-// and one matching responses to requests and timing them out. It handles
-// about 100k requests a second.
 type clientMetadata struct {
 	client *Client
 	sock   metadataSocket
-	// alternates between the two addresses of a shard or the CDC
-	whichAddr int
 
+	whichAddr                    int                                  // alternates between the two addresses					
 	requestsById                 map[uint64]*metadataProcessorRequest // attempts awaiting a response or retry timeout
 	requestsByTimeout            metadataRequestsPQ                   // attempts by timeout (earlier first)
 	earlyRequests                map[uint64]rawMetadataResponse       // requests we've received a response for, but that we haven't seen that we've sent yet. should be uncommon.
