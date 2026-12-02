@@ -7,6 +7,8 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
@@ -107,5 +109,33 @@ func TestGetattrOwner(t *testing.T) {
 				t.Fatalf("owner and group = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// Setting the times of a directory above an export is refused with ROFS,
+// the wrapper's error, not IO.
+func TestSetattrTimesAboveExport(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.MkdirAll(filepath.Join(root, "projects/alpha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(fs, newTestStaging(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, cleanup := serveTestServer(t, srv)
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	setupClient(t, conn, &xid)
+
+	fh := lookupFH(t, conn, &xid, "projects")
+	if status := setMtimeStatus(t, conn, &xid, fh, [16]byte{}, 1_000_000); status != nfs4.NFS4ERR_ROFS {
+		t.Errorf("SETATTR mtime of /projects: %s, want NFS4ERR_ROFS", nfs4.Nfsstat4Name(status))
 	}
 }

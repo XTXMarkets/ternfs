@@ -48,7 +48,8 @@ From `go/nfsd`, build a server and start it with a config file, here
 {
   "registry": "registry.example:55556",
   "addr": ":2049",
-  "staging": "/var/lib/nfsd"
+  "staging": "/var/lib/nfsd",
+  "exports": [{"path": "/"}]
 }
 ```
 
@@ -75,19 +76,28 @@ has its default. A missing `-config`, any other argument, an unreadable
 file, invalid JSON, an unknown key or a bad value stops the server at
 startup.
 
-`staging` is required; it is the server, so keep it on a persistent disk.
-`read_only` refuses every change to the filesystem; see
-[read-only server](DEPLOYMENT.md#read-only-server). `root` selects a local
-test backend instead of `registry`; exactly one is required. The local
-backend keeps its transient and replaced files in `<root>.nfsd`, next to the
-exported tree and on its filesystem, so `root` cannot be a mount point.
-`verbose` enables request logging. `status_addr` serves a read-only JSON
-[diagnostics API](inspect/README.md). `influx_db_origin`, `influx_db_org`,
-`influx_db_bucket` and `filesystem` push [metrics](DEPLOYMENT.md#metrics).
+- `staging` is required; it is the server, so keep it on a persistent disk.
+- `read_only` refuses every change to the filesystem; see
+  [read-only server](DEPLOYMENT.md#read-only-server).
+- `root` selects a local test backend instead of `registry`; exactly one is
+  required. The local backend keeps its transient and replaced files in
+  `<root>.nfsd`, next to the exported tree and on its filesystem, so `root`
+  cannot be a mount point.
+- `exports` is required. It lists the directories clients may reach, each
+  `{"path": "/absolute/path"}` in TernFS; `[{"path": "/"}]` exports the whole
+  filesystem. A client mounts an export by its path, such as
+  `nfs.example:/projects/alpha`. Each export must be a directory reached
+  without symlinks, and none may be inside another. The directories above an
+  export list only the way down to it and are read-only.
+- `verbose` enables request logging.
+- `status_addr` serves a read-only JSON [diagnostics API](inspect/README.md).
+- `influx_db_origin`, `influx_db_org`, `influx_db_bucket` and `filesystem`
+  push [metrics](DEPLOYMENT.md#metrics).
 
 | Key | Default | Setting |
 | --- | --- | --- |
 | `staging` | required | Staging directory: writes, sessions and client records. |
+| `exports` | required | Directories clients may reach, each `{"path": "/absolute/path"}`. |
 | `registry`, `root` | one required | TernFS registry address, or a local directory to export for testing. |
 | `addr` | `:2049` | NFS listen address. |
 | `read_only` | `false` | Refuse every change to the filesystem. |

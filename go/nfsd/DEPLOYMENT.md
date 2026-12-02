@@ -442,6 +442,7 @@ describes the resources, the client records and typed ids.
 {
   "registry": "registry.example:55556",
   "staging": "/var/lib/nfsd",
+  "exports": [{"path": "/"}],
   "status_addr": "127.0.0.1:9049"
 }
 ```

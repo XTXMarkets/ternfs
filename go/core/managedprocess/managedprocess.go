@@ -669,6 +669,9 @@ func (procs *ManagedProcesses) StartNfsWithStop(ll *log.Logger, opts *NfsOpts) (
 		"registry": opts.RegistryAddress,
 		"staging":  stagingDir,
 		"verbose":  opts.LogLevel == log.DEBUG || opts.LogLevel == log.TRACE,
+		"exports": []struct {
+			Path string `json:"path"`
+		}{{Path: "/"}},
 	})
 	if err != nil {
 		panic(err)

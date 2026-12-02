@@ -70,8 +70,19 @@ func main() {
 		os.Exit(1)
 	}
 	slogger.Info("filesystem opened", "target", target)
+	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths())
+	if err != nil {
+		slogger.Error("resolving exports", "err", err)
+		os.Exit(1)
+	}
+	if n := writersAboveExports(exported, ss); n > 0 {
+		slogger.Error("staging holds writers in directories above the exports, which refuse every change; start the server without these exports to publish them",
+			"path", cfg.Staging, "writers", n)
+		os.Exit(1)
+	}
+	slogger.Info("exports resolved", "exports", cfg.exportPaths())
 
-	srv, err := server.NewServer(fs, ss, slogger)
+	srv, err := server.NewServer(exported, ss, slogger)
 	if err != nil {
 		slogger.Error("creating server", "err", err)
 		os.Exit(1)
@@ -140,4 +151,16 @@ func openVFS(root string, registry string, ternLogger *log.Logger) (vfs.TernVFS,
 	c.SetCounters(counters)
 	return vfs.NewRemoteTernVFS(c, ternLogger, bufpool.NewBufPool()),
 		"TernFS registry " + registry, counters, nil
+}
+
+// writersAboveExports counts the staged writers that would publish into a
+// directory above an export.
+func writersAboveExports(fs *vfs.ExportedTernVFS, ss *staging.LocalStore) int {
+	n := 0
+	for _, meta := range ss.Entries() {
+		if !meta.Unlinked && fs.AboveExport(meta.DirID) {
+			n++
+		}
+	}
+	return n
 }
