@@ -73,10 +73,10 @@ func TestMetadataAttemptTimeout(t *testing.T) {
 		t.Run(api, func(t *testing.T) {
 			timeouts := timing.NewReqTimeouts(time.Hour, time.Hour, time.Second, 2, 0)
 			c := &Client{shardTimeout: timeouts, cdcTimeout: timeouts}
-			c.clientMetadata.incoming = make(chan *metadataProcessorRequest, 1)
+			c.metadataSockets = []*clientMetadata{{incoming: make(chan *metadataProcessorRequest, 1)}}
 			logger := log.NewLogger(os.Stderr, &log.LoggerOptions{Level: log.ERROR})
 			done := testMetadataRequest(c, logger, api, "file")
-			req := receiveMetadata(t, c.clientMetadata.incoming)
+			req := receiveMetadata(t, c.metadataSockets[0].incoming)
 			if req.timeout <= 0 || req.timeout > timeouts.Overall {
 				t.Errorf("queued attempt timeout = %v, want at most %v", req.timeout, timeouts.Overall)
 			}
