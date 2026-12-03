@@ -13,7 +13,6 @@ import (
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/core/bufpool"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 )
 
@@ -107,7 +106,7 @@ func migrateDecommissionedTest(log *log.Logger, registryAddress string, counters
 	defer bufPool.Put(actualData)
 	expectedData := bufPool.Get(size)
 	defer bufPool.Put(expectedData)
-	wyhash.New(dataSeed).Read(expectedData.Bytes())
+	newChaCha8(dataSeed).Read(expectedData.Bytes())
 	checkFileData(fileId, 0, size, actualData.Bytes(), expectedData.Bytes())
 }
 

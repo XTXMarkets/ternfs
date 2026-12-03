@@ -260,6 +260,9 @@ func main() {
 	c.SetCDCTimeouts(cdcTimeouts)
 	c.SetBlockTimeouts(blockTimeouts)
 	c.IncreaseNumRegistryHandlersTo(*numRegistryHandlers)
+	if err := c.SetMetadataSocketCount(l, 4); err != nil {
+		panic(err)
+	}
 	counters := client.NewClientCounters()
 	c.SetCounters(counters)
 	terminateChan := make(chan any)

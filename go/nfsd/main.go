@@ -136,6 +136,10 @@ func openVFS(root string, registry string, ternLogger *log.Logger) (vfs.TernVFS,
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("connecting to TernFS registry: %w", err)
 	}
+	if err := c.SetMetadataSocketCount(ternLogger, 4); err != nil {
+		c.Close()
+		return nil, "", nil, fmt.Errorf("opening TernFS metadata sockets: %w", err)
+	}
 	counters := client.NewClientCounters()
 	c.SetCounters(counters)
 	return vfs.NewRemoteTernVFS(c, ternLogger, bufpool.NewBufPool()),
