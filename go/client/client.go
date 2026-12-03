@@ -250,7 +250,7 @@ type clientMetadata struct {
 	client *Client
 	sock   metadataSocket
 
-	whichAddr                    int                                  // alternates between the two addresses					
+	whichAddr                    int                                  // alternates between the two addresses
 	requestsById                 map[uint64]*metadataProcessorRequest // attempts awaiting a response or retry timeout
 	requestsByTimeout            metadataRequestsPQ                   // attempts by timeout (earlier first)
 	earlyRequests                map[uint64]rawMetadataResponse       // requests we've received a response for, but that we haven't seen that we've sent yet. should be uncommon.
