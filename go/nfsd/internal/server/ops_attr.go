@@ -28,7 +28,8 @@ func (s *Server) opAccess(args nfs4.ACCESS4args, st *compoundState, w *nfs4.COMP
 	}
 	requested := args.Access() & meaningful
 	granted := requested
-	if s.ReadOnly {
+	exports, hasExports := s.fs.(*vfs.ExportedTernVFS)
+	if s.ReadOnly || hasExports && exports.AboveExport(st.currentID) {
 		granted &^= nfs4.ACCESS4_MODIFY | nfs4.ACCESS4_EXTEND | nfs4.ACCESS4_DELETE
 	}
 	ew := w.AppendResarray_Access()
