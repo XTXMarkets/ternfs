@@ -139,7 +139,7 @@ func (s *Server) opGetfh(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
 	ew := w.AppendResarray_Getfh()
 	okW := ew.SetValue_Nfs4Ok()
 	fhW := okW.StartObject()
-	buf := fhW.SetData(vfs.InodeIDToFH(st.currentID)).Finish()
+	buf := fhW.SetData(s.appendFilehandle(nil, st.currentID, st.currentExport)).Finish()
 	okW.Resume(buf)
 	buf = okW.Finish()
 	ew.Resume(buf)
@@ -198,14 +198,12 @@ func (s *Server) opLookupp(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32
 }
 
 func (s *Server) opPutfh(args nfs4.PUTFH4args, st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
-	fhData := args.Object().Data()
-	id, ok := vfs.FHToInodeID(fhData)
-	if !ok {
+	id, export, status := s.resolveFilehandle(args.Object().Data())
+	if status != nfs4.NFS4_OK {
 		r := w.AppendResarray_Putfh()
-		return finishStatusResponse(&r, nfs4.NFS4ERR_BADHANDLE)
+		return finishStatusResponse(&r, status)
 	}
-	// A bare inode id names no export.
-	st.setCurrentFH(id, 0)
+	st.setCurrentFH(id, export)
 	r := w.AppendResarray_Putfh()
 	return finishStatusResponse(&r, nfs4.NFS4_OK)
 }
