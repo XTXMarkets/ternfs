@@ -310,6 +310,13 @@ func (s *Server) opRename(args nfs4.RENAME4args, st *compoundState, w *nfs4.COMP
 		ew := w.AppendResarray_Rename()
 		return finishDefaultResponse(w, ew.Finish(), status)
 	}
+	// A signed filehandle names its export, so a file renamed into another
+	// export would get a second handle. Clients copy across exports
+	// instead, as across Linux NFS exports.
+	if st.savedExport != 0 && st.currentExport != 0 && st.savedExport != st.currentExport {
+		ew := w.AppendResarray_Rename()
+		return finishDefaultResponse(w, ew.Finish(), nfs4.NFS4ERR_XDEV)
+	}
 
 	oldName, status := toTernFSName(args.Oldname().Data())
 	if status != nfs4.NFS4_OK {

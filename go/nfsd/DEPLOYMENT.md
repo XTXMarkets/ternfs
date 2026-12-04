@@ -339,6 +339,10 @@ not cover:
    above the exports.
 3. A client with direct network access to TernFS needs no filehandle at all.
 
+With a secret, a RENAME from one export into another gets
+`NFS4ERR_XDEV`, as between Linux NFS exports: the client's `rename` fails
+with `EXDEV`, and `mv` copies and deletes instead.
+
 Servers that clients move between, as in a
 [failover](#failover-with-the-staging-directory), need the same secret.
 Keep it where a replacement server can read it.
