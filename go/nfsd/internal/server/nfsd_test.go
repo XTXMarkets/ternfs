@@ -3714,7 +3714,7 @@ func TestReadOnlyRefusesChanges(t *testing.T) {
 	}{
 		{"CREATE", func(w *nfs4.COMPOUND4argsWriter) {
 			w.AppendArgarray_Putrootfh()
-			admissionCreate(w, "dir")
+			mkdirOp(w, "dir")
 		}},
 		{"REMOVE", func(w *nfs4.COMPOUND4argsWriter) {
 			w.AppendArgarray_Putrootfh()

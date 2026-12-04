@@ -38,7 +38,7 @@ func TestCreateHandleObligationAtCacheLimit(t *testing.T) {
 			srv.sessions.lookup(ts.id).maxCached = limit
 			wire := admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 				w.AppendArgarray_Putrootfh()
-				admissionCreate(w, "born")
+				mkdirOp(w, "born")
 				w.AppendArgarray_Getfh()
 				emptySetattr(w)
 			}), ts, 0, 1, true)

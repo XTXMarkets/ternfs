@@ -257,7 +257,7 @@ func TestMetricsCountPreDispatchErrors(t *testing.T) {
 			wire: func(ts *testSession) []byte {
 				return admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 					w.AppendArgarray_Putrootfh()
-					admissionCreate(w, "dir")
+					mkdirOp(w, "dir")
 					w.AppendArgarray_Readlink()
 					w.AppendArgarray_Getfh()
 				}), ts, 0, 1, false)
@@ -341,7 +341,7 @@ func TestMetricsCountLatePanicReplacesResult(t *testing.T) {
 		build  func(w *nfs4.COMPOUND4argsWriter)
 	}{
 		{"success", nfs4.OP_GETFH, nfs4.NFS4_OK, func(w *nfs4.COMPOUND4argsWriter) { w.AppendArgarray_Getfh() }},
-		{"error", nfs4.OP_LOOKUP, nfs4.NFS4ERR_NOENT, func(w *nfs4.COMPOUND4argsWriter) { admissionLookup(w, "missing") }},
+		{"error", nfs4.OP_LOOKUP, nfs4.NFS4ERR_NOENT, func(w *nfs4.COMPOUND4argsWriter) { lookupOp(w, "missing") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var armed, fired atomic.Bool
