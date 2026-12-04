@@ -288,7 +288,7 @@ func TestOpenAboveExportConstructsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := &visibilityFailureVFS{LocalTernVFS: vfs.NewLocalTernVFS(root)}
-	fs, err := vfs.NewExportedTernVFS(inner, []string{"/projects/alpha"})
+	fs, err := vfs.NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

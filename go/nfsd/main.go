@@ -70,7 +70,7 @@ func main() {
 		os.Exit(1)
 	}
 	slogger.Info("filesystem opened", "target", target)
-	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths())
+	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths(), nil)
 	if err != nil {
 		slogger.Error("resolving exports", "err", err)
 		os.Exit(1)

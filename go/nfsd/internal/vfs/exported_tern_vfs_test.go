@@ -70,7 +70,7 @@ func listNames(t *testing.T, fs TernVFS, dir InodeID) []string {
 // every change; the export itself is the backend's.
 func TestExportedTernVFS(t *testing.T) {
 	inner := exportTree(t)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"})
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestExportedTernVFSSiblings(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner = NewLocalTernVFS(inner.root)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"})
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestExportedTernVFSSiblings(t *testing.T) {
 // with everything under it, and so is the one it replaced at its new name.
 func TestExportedTernVFSReplacedAncestor(t *testing.T) {
 	inner := exportTree(t)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"})
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestExportedTernVFSRejected(t *testing.T) {
 		{"/link/alpha", "export /link/alpha: /link is a symlink"},
 		{"/projects/alpha/", `export "/projects/alpha/" is not an absolute path`},
 	} {
-		_, err := NewExportedTernVFS(inner, []string{tc.export})
+		_, err := NewExportedTernVFS(inner, []string{tc.export}, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 			t.Errorf("export %q: %v, want an error starting %q", tc.export, err, tc.want)
 		}

@@ -39,7 +39,7 @@ func TestReaddirSkipsHiddenExportPages(t *testing.T) {
 		}
 		cursor = next
 	}
-	fs, err := vfs.NewExportedTernVFS(inner, []string{"/" + name})
+	fs, err := vfs.NewExportedTernVFS(inner, []string{"/" + name}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
