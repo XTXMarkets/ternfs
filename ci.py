@@ -15,6 +15,7 @@ parser.add_argument('--integration', action='store_true')
 parser.add_argument('--short', action='store_true')
 parser.add_argument('--kmod', action='store_true')
 parser.add_argument('--nfs', action='store_true', help='Run the NFS integration tests in the QEMU VM (reuses the kmod VM image)')
+parser.add_argument('--nfsd', action='store_true', help='Run the nfsd cluster, libnfs and kernel client suites on this host against the built binaries')
 parser.add_argument('--build', action='store_true')
 parser.add_argument('--docker', action='store_true', help='Build and run in docker image')
 parser.add_argument('--prepare-image', default=None, type=str, help='Build the kmod image given the provided base image')
@@ -115,3 +116,9 @@ if args.kmod:
 if args.nfs:
     bold_print('nfs tests')
     run_cmd_unbuffered(['./ci_nfs.sh'] + (['-short'] if args.short else []) + (['-leader-only'] if args.leader_only else []) + (['-filter', args.filter] if args.filter else []))
+
+if args.nfsd:
+    bold_print('nfsd tests')
+    # The suites run on this host either way; --docker selects the binaries
+    # --build made in docker.
+    run_cmd_unbuffered(['./go/nfsd/test/ci.sh', 'build/ubuntu' if args.docker else 'build/release'])

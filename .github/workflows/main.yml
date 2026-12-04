@@ -116,6 +116,23 @@ jobs:
         run: apt-get install -y build-essential
       - name: Run functional tests
         run: ./ci.py --functional --docker --build
+      - name: Install Go for nfsd tests
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Install packages for nfsd tests
+        run: |
+          apt-get update
+          # The kernel client guest boots from this host's root over 9p, so
+          # the tools the functional scripts use must be installed here.
+          apt-get install -y --no-install-recommends cmake qemu-system-x86 busybox-static cpio kmod \
+            nfs-common linux-image-virtual git python3 rsync vim
+          # The guest needs 9p, which may be in the extra modules.
+          kver=$(apt-cache depends linux-image-virtual | awk '$1 == "Depends:" && $2 ~ /^linux-image-[0-9]/ { sub("^linux-image-", "", $2); print $2; exit }')
+          apt-get install -y --no-install-recommends "linux-modules-extra-$kver"
+      - name: Run nfsd tests
+        run: ./ci.py --nfsd --docker
       - name: Build bpftools
         # As of now (2025-09-12) the AWS-packaged ubuntu 24.04 does not seem to have
         # the right bpftools packages, so build from source.
@@ -179,6 +196,7 @@ jobs:
             **/vm-out
             **/test-results/*.xml
             **/output-*.log
+            go/nfsd/test/ci-tmp/**/*.log
 
   stop-runner:
     name: Stop self-hosted EC2 runner
