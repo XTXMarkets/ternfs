@@ -271,6 +271,12 @@ func (s *Server) opReaddir(args nfs4.READDIR4args, st *compoundState, w *nfs4.CO
 	scratch := [2][]byte{candidates[0].attrData, candidates[1].attrData}
 	prepare := func(i int, e vfs.DirEntry) {
 		re := &candidates[i]
+		if id, ok := s.publications.lookup(st.clientID, st.currentID, e.Name); ok {
+			// The entry LOOKUP returns (lookupName): Linux takes the
+			// entry's filehandle as the name's.
+			e.ID = id
+			s.names.remember(id, st.currentID, e.Name)
+		}
 		re.DirEntry = e
 		re.attrData = nil // Stat failed: encode empty attrs.
 		if ni, err := s.stat(e.ID); err == nil {

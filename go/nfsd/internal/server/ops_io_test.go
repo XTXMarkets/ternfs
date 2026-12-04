@@ -5,7 +5,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/testutil"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
@@ -214,4 +218,101 @@ func TestReaddirPreparationWithinReservation(t *testing.T) {
 	if a := srv.sessions.accounting(); a.WorkBytes != 0 || a.WorkReplies != 0 {
 		t.Fatalf("READDIR work not released %+v", a)
 	}
+}
+
+// readdirHandle is a READDIR entry's filehandle and fileid.
+type readdirHandle struct {
+	fh     []byte
+	fileid uint64
+}
+
+// readdirHandles lists the root directory in one READDIR and returns each
+// entry's filehandle and fileid.
+func readdirHandles(t *testing.T, conn net.Conn, xid *uint32) map[string]readdirHandle {
+	t.Helper()
+	res := sendCompound(t, conn, *xid, func(w *nfs4.COMPOUND4argsWriter) {
+		w.AppendArgarray_Putrootfh()
+		r := w.AppendArgarray_Readdir()
+		r.SetDircount(4096)
+		r.SetMaxcount(8192)
+		bits := r.StartAttrRequest()
+		bits.AppendData(1<<nfs4.FATTR4_FILEHANDLE | 1<<nfs4.FATTR4_FILEID)
+		r.Resume(bits.Finish())
+		w.Resume(r.Finish())
+	})
+	*xid++
+	iter := expectOK(t, res)
+	nextOp(t, &iter)
+	ok := nextOp(t, &iter).Value().AsREADDIR4resEntry().Value().AsREADDIR4resok()
+	entries := map[string]readdirHandle{}
+	reply := ok.Reply()
+	if reply.EntriesPresent() != nfs4.TRUE {
+		return entries
+	}
+	for e := reply.Entries().AsEntry4(); ; e = e.Nextentry().AsEntry4() {
+		// FILEHANDLE is an 8-byte opaque, then FILEID.
+		data := e.Attrs().AttrVals().Data()
+		if len(data) != 4+8+8 {
+			t.Fatalf("READDIR attributes of %q are %d bytes", e.Name().Data(), len(data))
+		}
+		entries[string(e.Name().Data())] = readdirHandle{
+			fh:     append([]byte(nil), data[4:12]...),
+			fileid: binary.BigEndian.Uint64(data[12:]),
+		}
+		if e.NextentryPresent() != nfs4.TRUE {
+			break
+		}
+	}
+	return entries
+}
+
+// READDIR during the upload agrees with LOOKUP: the writer's client gets
+// the staging inode's fileid and filehandle for the name, and another
+// client those of the inode the name holds.
+func TestReaddirDuringUploadReportsStagingInode(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	otherConn, otherXID, _ := f.otherClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	mine := readdirHandles(t, conn, xid)["doc"]
+	if !bytes.Equal(mine.fh, vfs.InodeIDToFH(stagingID)) || mine.fileid != stagingID.Fileid() {
+		t.Fatalf("writer's READDIR during the upload: %x fileid %d, want the staging inode %v", mine.fh, mine.fileid, stagingID)
+	}
+	placeholder, _ := vfs.FHToInodeID(fh)
+	theirs := readdirHandles(t, otherConn, otherXID)["doc"]
+	if !bytes.Equal(theirs.fh, fh) || theirs.fileid != placeholder.Fileid() {
+		t.Fatalf("other client's READDIR during the upload: %x fileid %d, want %v", theirs.fh, theirs.fileid, placeholder)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+}
+
+// A write OPEN of the handle the client learned from READDIR alone during
+// the upload waits for the CLOSE and opens the published inode: READDIR
+// records the name, which a write OPEN by handle publishes at.
+func TestWriteOpenOfReaddirHandleDuringUpload(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	handle := readdirHandles(t, conn, xid)["doc"].fh
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("READDIR during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	writing := openByHandleAsync(t, conn, xid, f.clientID, "writer", handle, nfs4.OPEN4_SHARE_ACCESS_BOTH)
+	testutil.AssertBlocked(t, writing, "write OPEN of the READDIR handle")
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	write := testutil.AwaitValue(t, writing, "the write OPEN")
+	if write.status != nfs4.NFS4_OK || !bytes.Equal(write.fh, handle) {
+		t.Fatalf("write OPEN %s %x", nfs4.Nfsstat4Name(write.status), write.fh)
+	}
+	writeFileAt(t, conn, xid, handle, write.sid, 0, []byte("SAVED"))
+	closeFile(t, conn, xid, handle, write.sid)
+	mustPublished(t, f.fs.TernVFS, "doc", "SAVED")
 }

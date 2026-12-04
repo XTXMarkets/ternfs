@@ -62,6 +62,7 @@ type Server struct {
 	ReadOnly           bool // the read_only setting: every change is refused with NFS4ERR_ROFS
 	views              openstate.ViewStore
 	names              nameCache
+	publications       publications
 	stagingStore       staging.Store
 	// serverID is the staging directory's server-id: a moved staging
 	// directory is the same server and a wiped one a new server.

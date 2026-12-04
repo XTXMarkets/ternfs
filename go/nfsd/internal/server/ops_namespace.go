@@ -159,7 +159,7 @@ func (s *Server) opLookup(args nfs4.LOOKUP4args, st *compoundState, w *nfs4.COMP
 		r := w.AppendResarray_Lookup()
 		return finishStatusResponse(&r, status)
 	}
-	id, err := s.fs.Lookup(st.currentID, name)
+	id, err := s.lookupName(st.clientID, st.currentID, name)
 	if err != nil {
 		r := w.AppendResarray_Lookup()
 		status := s.errToNFS(err)
