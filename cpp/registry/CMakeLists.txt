@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-include_directories(${ternfs_SOURCE_DIR}/core ${ternfs_SOURCE_DIR}/wyhash)
+include_directories(${ternfs_SOURCE_DIR}/core)
 
 add_library(registry Registry.hpp Registry.cpp RegistryDB.hpp RegistryDB.cpp
     RegistryDBData.hpp RegistryDBLogEntry.hpp RegistryDBLogEntry.cpp

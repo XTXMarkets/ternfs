@@ -16,9 +16,8 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path"
@@ -677,7 +676,6 @@ func main() {
 		go func() {
 			metrics := log.MetricsBuilder{}
 			alert := l.NewNCAlert(10 * time.Second)
-			rand := wyhash.New(rand.Uint64())
 			for {
 				l.Info("sending files/transient files/dirs metrics")
 				now := time.Now()

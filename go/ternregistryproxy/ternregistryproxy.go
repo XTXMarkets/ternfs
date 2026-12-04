@@ -15,10 +15,9 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/signal"
@@ -445,7 +444,6 @@ func noRunawayArgs() {
 // Writes stats to influx db.
 func sendMetrics(l *log.Logger, st *state, influxDB *log.InfluxDB) error {
 	metrics := log.MetricsBuilder{}
-	rand := wyhash.New(rand.Uint64())
 	alert := l.NewNCAlert(10 * time.Second)
 	for {
 		l.Info("sending metrics")

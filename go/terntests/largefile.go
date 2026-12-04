@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"io"
 	"os"
 	"os/exec"
@@ -34,7 +33,7 @@ func largeFileTest(
 	if err != nil {
 		panic(err)
 	}
-	rand := wyhash.New(0)
+	rand := newChaCha8(0)
 	buf := make([]byte, 1<<20)
 	expectedSha := sha256.New()
 	written := uint64(0)

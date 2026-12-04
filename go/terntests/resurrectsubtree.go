@@ -9,9 +9,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path"
@@ -52,13 +52,13 @@ func md5Bytes(b []byte) string {
 // subset of files is overwritten (atomic rename over the original) several
 // times so that only the newest version should be resurrected. Returns a map
 // of path -> md5 of the expected final content.
-func buildResurrectSubtree(root string, rand *wyhash.Rand, opts *resurrectSubtreeTestOpts) map[string]string {
+func buildResurrectSubtree(root string, rand *rand.ChaCha8, opts *resurrectSubtreeTestOpts) map[string]string {
 	if err := os.MkdirAll(root, 0777); err != nil {
 		panic(err)
 	}
 	dirs := []string{root}
 	for len(dirs) < opts.numDirs {
-		parent := dirs[int(rand.Uint32())%len(dirs)]
+		parent := dirs[int(uint32(rand.Uint64()))%len(dirs)]
 		rel, err := filepath.Rel(root, parent)
 		if err != nil {
 			panic(err)
@@ -86,9 +86,9 @@ func buildResurrectSubtree(root string, rand *wyhash.Rand, opts *resurrectSubtre
 	expected := map[string]string{}
 	buf := []byte{}
 	for i := 0; i < opts.numFiles; i++ {
-		d := dirs[int(rand.Uint32())%len(dirs)]
+		d := dirs[int(uint32(rand.Uint64()))%len(dirs)]
 		f := path.Join(d, fmt.Sprintf("f%04d.dat", i))
-		size := int(rand.Uint32()%uint32(opts.maxFileSize-64)) + 64
+		size := int(uint32(rand.Uint64())%uint32(opts.maxFileSize-64)) + 64
 		buf = ensureLen(buf, size)
 		rand.Read(buf)
 		if err := os.WriteFile(f, buf, 0666); err != nil {
@@ -111,7 +111,7 @@ func buildResurrectSubtree(root string, rand *wyhash.Rand, opts *resurrectSubtre
 	sort.Strings(paths)
 	// Fisher-Yates shuffle with our deterministic RNG.
 	for i := len(paths) - 1; i > 0; i-- {
-		j := int(rand.Uint32()) % (i + 1)
+		j := int(uint32(rand.Uint64())) % (i + 1)
 		paths[i], paths[j] = paths[j], paths[i]
 	}
 	toOverwrite := opts.overwriteMin
@@ -122,9 +122,9 @@ func buildResurrectSubtree(root string, rand *wyhash.Rand, opts *resurrectSubtre
 		rel := paths[i]
 		full := path.Join(root, rel)
 		var final []byte
-		rounds := int(rand.Uint32()%3) + 2
+		rounds := int(uint32(rand.Uint64())%3) + 2
 		for k := 0; k < rounds; k++ {
-			size := int(rand.Uint32()%uint32(opts.maxFileSize-64)) + 64
+			size := int(uint32(rand.Uint64())%uint32(opts.maxFileSize-64)) + 64
 			buf = ensureLen(buf, size)
 			rand.Read(buf)
 			final = append(final[:0], buf...)
@@ -197,7 +197,7 @@ func resurrectSubtreeTest(
 	}
 
 	l.Info("building subtree at %v (%v dirs, %v files)", src, opts.numDirs, opts.numFiles)
-	rand := wyhash.New(1)
+	rand := newChaCha8(1)
 	expected := buildResurrectSubtree(src, rand, opts)
 	l.Info("wrote %v files", len(expected))
 
