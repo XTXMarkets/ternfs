@@ -1277,9 +1277,20 @@ func TestTernOpenExistingForWrite(t *testing.T) {
 	writeFileAt(t, conn, &xid, fh, stateid, 9, []byte("changed"))
 	closeFile(t, conn, &xid, fh, stateid)
 
-	old, oldEOF := readFileData(t, conn, &xid, baseFH, 0, 4096)
+	// The writing client's publication alias shows its save through the
+	// handle it held. Another client's read of that handle gets the
+	// replaced version.
+	own, ownEOF := readFileData(t, conn, &xid, baseFH, 0, 4096)
+	if !ownEOF || string(own) != "original changed" {
+		t.Fatalf("writer's old filehandle read = (%q, eof=%t), want (%q, true)",
+			own, ownEOF, "original changed")
+	}
+	other := dial(t, addr)
+	defer other.Close()
+	setupClientAs(t, other, &xid, "other", [8]byte{2})
+	old, oldEOF := readFileData(t, other, &xid, baseFH, 0, 4096)
 	if !oldEOF || string(old) != "original content" {
-		t.Fatalf("old filehandle read = (%q, eof=%t), want (%q, true)",
+		t.Fatalf("other client's old filehandle read = (%q, eof=%t), want (%q, true)",
 			old, oldEOF, "original content")
 	}
 	replacementFH := lookupFH(t, conn, &xid, "existing.txt")
