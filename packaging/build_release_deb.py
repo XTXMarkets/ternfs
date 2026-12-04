@@ -153,14 +153,15 @@ def _strip_binary(source: Path, target: Path, debug_target: Path) -> None:
 
 def _install_binaries(
     build_dir: Path,
+    names: Sequence[str],
     destination: Path,
     debug_destination: Optional[Path],
 ) -> Tuple[List[Dict[str, object]], List[str]]:
-    """Copy the release binaries, or strip them into debug_destination."""
+    """Copy the named binaries, or strip them into debug_destination."""
     result = []
     build_ids = []
     destination.mkdir(parents=True)
-    for name in RELEASE_BINARIES:
+    for name in names:
         source = build_dir / name
         if not source.is_file():
             raise FileNotFoundError(f"release binary not found: {source}")
@@ -257,12 +258,28 @@ def build_release_deb(
     created_epoch: Optional[int] = None,
     source_dirty: bool = False,
     debug_package: bool = False,
+    binaries: Optional[Sequence[str]] = None,
 ) -> ReleasePackages:
+    """Package the release binaries in build_dir, or with binaries, only
+    those. A package of some of the binaries has a release ID ending in
+    -<binary> for each of them, so it installs alongside the whole release of
+    the same build."""
     if not ARCHITECTURE_RE.fullmatch(architecture):
         raise ValueError(f"invalid Debian architecture: {architecture!r}")
     if not BUILD_VARIANT_RE.fullmatch(build_variant):
         raise ValueError(f"invalid build variant: {build_variant!r}")
+    names = RELEASE_BINARIES
+    if binaries is not None:
+        unknown = sorted(set(binaries) - set(RELEASE_BINARIES))
+        if unknown:
+            raise ValueError(f"not release binaries: {', '.join(unknown)}")
+        if not binaries:
+            raise ValueError("no binaries to package")
+        # In release order, so that one set of binaries has one release ID.
+        names = tuple(name for name in RELEASE_BINARIES if name in binaries)
     rid = release_id(build_number, revision)
+    if names != RELEASE_BINARIES:
+        rid = "-".join([rid, *names])
     deb_version = package_version(version)
     package_name = f"ternfs-release-{rid}"
     debug_package_name = f"{package_name}-dbgsym"
@@ -291,8 +308,9 @@ def build_release_deb(
         package_root = Path(temporary) / "root"
         debug_root = Path(temporary) / "debug-root"
         release_root = package_root / "usr/lib/ternfs/releases" / rid
-        binaries, build_ids = _install_binaries(
+        installed, build_ids = _install_binaries(
             build_dir,
+            names,
             release_root / "bin",
             debug_root / "usr/lib/debug/.build-id" if debug_package else None,
         )
@@ -309,7 +327,7 @@ def build_release_deb(
                 "version": deb_version,
                 "architecture": architecture,
             },
-            "binaries": binaries,
+            "binaries": installed,
         }
         (release_root / "release.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -371,6 +389,13 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="strip the binaries and write their debug info to a -dbgsym .ddeb",
     )
+    parser.add_argument(
+        "--binaries",
+        nargs="+",
+        choices=RELEASE_BINARIES,
+        metavar="BINARY",
+        help="package only these release binaries, as release r<build>-g<commit>-<binary>...",
+    )
     return parser.parse_args(argv)
 
 
@@ -398,6 +423,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         created_epoch=created_epoch,
         source_dirty=source_dirty,
         debug_package=args.dbgsym,
+        binaries=args.binaries,
     )
     for package in packages:
         if package is not None:
