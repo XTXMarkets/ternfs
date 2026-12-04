@@ -5,6 +5,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/hex"
 	"flag"
 	"io"
 	"os"
@@ -110,6 +112,12 @@ func TestConfigFileRejected(t *testing.T) {
 			`config file PATH: exports is required; [{"path": "/"}] exports the whole filesystem`},
 		{"overlapping exports", `{"staging": "/s", "registry": "r", "exports": [{"path": "/projects"}, {"path": "/projects/alpha"}]}`,
 			`config file PATH: exports: export "/projects/alpha" is inside export "/projects"; exports must be disjoint`},
+		{"handle secret from two places", `{"staging": "/s", "registry": "r", "exports": [{"path": "/"}], "handle_secret": {"value": "00112233445566778899aabbccddeeff", "file": "/f"}}`,
+			`config file PATH: handle_secret: exactly one of value and file is required`},
+		{"handle secret not hex", `{"staging": "/s", "registry": "r", "exports": [{"path": "/"}], "handle_secret": {"value": "not hex digits"}}`,
+			`config file PATH: handle_secret: the secret is not an even number of hex digits`},
+		{"short handle secret", `{"staging": "/s", "registry": "r", "exports": [{"path": "/"}], "handle_secret": {"value": "0011223344"}}`,
+			`config file PATH: handle_secret: the secret is 5 bytes, fewer than 16`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeConfigFile(t, tc.contents)
@@ -123,5 +131,39 @@ func TestConfigFileRejected(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.json")
 	if _, err := parseTestConfig(t, "-config", path); err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("got error %v for a missing file", err)
+	}
+}
+
+// A handle secret is the same hex digits in the config file and in a file.
+func TestHandleSecretSources(t *testing.T) {
+	dir := t.TempDir()
+	secret := bytes.Repeat([]byte{0xc4}, 32)
+	secretHex := hex.EncodeToString(secret)
+	secretFile := filepath.Join(dir, "secret")
+	if err := os.WriteFile(secretFile, []byte(secretHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shortFile := filepath.Join(dir, "short")
+	if err := os.WriteFile(shortFile, []byte("00112233\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parse := func(source string) (config, error) {
+		t.Helper()
+		return parseTestConfig(t, "-config", writeConfigFile(t,
+			`{"registry": "r", "staging": "/s", "exports": [{"path": "/"}], "handle_secret": `+source+`}`))
+	}
+
+	for _, source := range []string{`{"value": "` + secretHex + `"}`, `{"file": "` + secretFile + `"}`} {
+		if cfg, err := parse(source); err != nil || !bytes.Equal(cfg.handleSecret, secret) {
+			t.Errorf("%s: secret %x, %v; want the secret", source, cfg.handleSecret, err)
+		}
+	}
+	for what, source := range map[string]string{
+		"a missing file": `{"file": "` + filepath.Join(dir, "missing") + `"}`,
+		"a short secret": `{"file": "` + shortFile + `"}`,
+	} {
+		if _, err := parse(source); err == nil || !strings.Contains(err.Error(), ": handle_secret: ") {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }

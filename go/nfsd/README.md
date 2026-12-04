@@ -89,6 +89,18 @@ startup.
   `nfs.example:/projects/alpha`. Each export must be a directory reached
   without symlinks, and none may be inside another. The directories above an
   export list only the way down to it and are read-only.
+- `handle_secret` signs the filehandles, so that a client cannot reach a
+  file by guessing its inode id. Without it the exports limit only clients
+  that follow the protocol. It names where the secret is, in one of two
+  ways:
+  - `{"value": "<hex digits>"}` is the secret itself. Keep the config file
+    private.
+  - `{"file": "/path"}` is a file holding the secret.
+
+  The secret is at least 32 hex digits, such as `openssl rand -hex 32`
+  prints, and is read once, at startup. See
+  [filehandle secrets](DEPLOYMENT.md#filehandle-secrets) before setting or
+  changing it.
 - `verbose` enables request logging.
 - `status_addr` serves a read-only JSON [diagnostics API](inspect/README.md).
 - `influx_db_origin`, `influx_db_org`, `influx_db_bucket` and `filesystem`
@@ -99,6 +111,7 @@ startup.
 | `staging` | required | Staging directory: writes, sessions and client records. |
 | `exports` | required | Directories clients may reach, each `{"path": "/absolute/path"}`. |
 | `registry`, `root` | one required | TernFS registry address, or a local directory to export for testing. |
+| `handle_secret` | off | Where the secret that signs filehandles is: `{"value": "<hex>"}` or `{"file": "/path"}`. |
 | `addr` | `:2049` | NFS listen address. |
 | `read_only` | `false` | Refuse every change to the filesystem. |
 | `owner`, `owner_group` | `nobody`, `nogroup` | Owner and group every file reports: `user@domain` or `group@domain` with the clients' idmap domain, or a numeric id. |

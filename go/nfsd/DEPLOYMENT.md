@@ -320,6 +320,42 @@ identity-collision guard, not an authentication or permission boundary.
 Choose network access accordingly. The diagnostics API has no
 authentication either; see [Diagnostics](#diagnostics).
 
+### Filehandle secrets
+
+Without a `handle_secret` a filehandle is a bare inode ID. Inode IDs are
+easy to guess, so a client that makes up filehandles reaches every file in
+TernFS, exported or not. The exports then limit only clients that follow
+the protocol, such as a Linux mount.
+
+With a `handle_secret`, the server accepts only filehandles it gave out,
+each for the export the client reached the file through. What that does
+not cover:
+
+1. Any client that can connect can mount any export. The secret does not
+   identify clients.
+2. A filehandle stays valid after its file or directory is moved out of the
+   export by another TernFS client. From a directory moved out, the client
+   also reaches the directories it was moved under, up to the first one
+   above the exports.
+3. A client with direct network access to TernFS needs no filehandle at all.
+
+Servers that clients move between, as in a
+[failover](#failover-with-the-staging-directory), need the same secret.
+Keep it where a replacement server can read it.
+
+Setting, changing or removing the secret makes every filehandle given out
+before it stale, the mounts' roots included: the server answers
+`NFS4ERR_STALE`. Expect to remount every client. This has not been
+measured with a Linux client. Removing an export makes its handles stale
+and leaves the other exports' handles valid; adding one changes nothing
+for the others.
+
+The secret is read once, at startup. A server that cannot read it, because
+its file is missing, exits without serving.
+
+A refused filehandle counts in `eggsfs_nfsd_ops_count` as a PUTFH with
+status `NFS4ERR_STALE`, which PUTFH answers for nothing else.
+
 ### Samba
 
 A Samba share over nfsd is its own share on a kernel NFSv4.1 mount, with
