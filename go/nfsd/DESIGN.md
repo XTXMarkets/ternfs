@@ -111,7 +111,8 @@ While a client's CLOSE makes its first attempt to publish, that client's
 LOOKUP returns the staging's transient inode, which is the inode the name
 will hold. A handle can therefore name a transient while its upload runs;
 the staging answers GETATTR and READ for it. An OPEN of that handle waits
-for the CLOSE. Other clients see the version once it is linked.
+for the CLOSE. Other clients see the version once it is linked. READDIR
+reports the same inode for that client's entry.
 
 A read `CLAIM_FH` OPEN needs only the inode. A writable one needs a
 publication target. A bounded table of 65,536 pathname hints remembers
@@ -123,12 +124,13 @@ it returns `NFS4ERR_STALE`. See
 The hints exist for one case: finding where to publish when a writable
 open names a handle after a write has changed the file's inode. They are
 not a map of the namespace. READDIR hands out filehandles without filling
-them; a handle held across this process's start, a handle the client
-learned from READDIR, and a reference taken before the file was replaced
-all miss. Eviction is by first insertion, and a hit does not refresh an
-entry. An ordinary open on Linux recovers from the STALE by looking the
-name up again. A client that reopens without a path walk cannot, and must
-mount with `lookupcache=none`; see
+them, except for an inode the client's own CLOSE is publishing; a handle
+held across this process's start, a handle the client learned from READDIR,
+and a reference taken before the file was replaced all miss. Eviction is
+by first insertion, and a hit does not refresh an entry. An ordinary open
+on Linux recovers from the STALE by looking the name up again. A client
+that reopens without a path walk cannot, and must mount with
+`lookupcache=none`; see
 [Client mounts](DEPLOYMENT.md#one-writable-server).
 
 Ownership and modes are synthetic. SETATTR of mode, owner and group is
