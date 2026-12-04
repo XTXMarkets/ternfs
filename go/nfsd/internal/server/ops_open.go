@@ -730,29 +730,24 @@ func (s *Server) publishStaging(stagingID vfs.InodeID, meta staging.Meta, sf sta
 	// request may hide: it stands only if the candidate did not link.
 	var linkErr error
 	if c.ID == 0 {
-		if err := s.hydrateForPublication(sf); err != nil {
+		var err error
+		c, linkErr, err = s.linkFirstCandidate(stagingID, meta, sf)
+		if err != nil {
 			return 0, 0, err
 		}
-		// Set before the submission, so that a checkpoint during the upload
-		// records it beside the newer data version.
-		c = staging.Candidate{ID: stagingID, Cookie: meta.TernCookie, Version: sf.DataVersion()}
-		if err := sf.SetCandidate(c, false); err != nil {
-			return 0, 0, err
-		}
-		err := s.linkCandidate(c, meta, sf)
 		switch {
-		case err == nil && sf.DataVersion() == c.Version:
+		case linkErr == nil && sf.DataVersion() == c.Version:
 			return c.ID, c.Version, nil
-		case err == nil:
+		case linkErr == nil:
 			// A WRITE, which takes no file lock, landed during the upload.
 			return s.publishFresh(meta, sf)
-		case publicationDelayed(err):
+		case publicationDelayed(linkErr):
 			if err := sf.SetCandidate(c, true); err != nil {
 				s.log.Warn("close: save publication candidate", "inode", stagingID, "err", err)
 			}
-			return 0, 0, err
-		case !os.IsNotExist(err):
-			linkErr = err
+			return 0, 0, linkErr
+		case os.IsNotExist(linkErr):
+			linkErr = nil
 		}
 	}
 	linked, err := s.resolveCandidate(c)
@@ -766,6 +761,22 @@ func (s *Server) publishStaging(stagingID vfs.InodeID, meta staging.Meta, sf sta
 		return 0, 0, resolvedError{linkErr}
 	}
 	return s.publishFresh(meta, sf)
+}
+
+// linkFirstCandidate submits a staging's own inode, the transient made at
+// OPEN, as its first candidate. err is a hydration or checkpoint error,
+// before any submission; linkErr is what the link returned.
+func (s *Server) linkFirstCandidate(stagingID vfs.InodeID, meta staging.Meta, sf staging.File) (c staging.Candidate, linkErr, err error) {
+	if err := s.hydrateForPublication(sf); err != nil {
+		return staging.Candidate{}, nil, err
+	}
+	// Set before the submission, so that a checkpoint during the upload
+	// records it beside the newer data version.
+	c = staging.Candidate{ID: stagingID, Cookie: meta.TernCookie, Version: sf.DataVersion()}
+	if err := sf.SetCandidate(c, false); err != nil {
+		return staging.Candidate{}, nil, err
+	}
+	return c, s.linkCandidate(c, meta, sf), nil
 }
 
 // resolvedError is a failure whose candidate cannot link: no fence needed.
