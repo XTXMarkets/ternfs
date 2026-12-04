@@ -764,9 +764,15 @@ func (s *Server) publishStaging(stagingID vfs.InodeID, meta staging.Meta, sf sta
 }
 
 // linkFirstCandidate submits a staging's own inode, the transient made at
-// OPEN, as its first candidate. err is a hydration or checkpoint error,
-// before any submission; linkErr is what the link returned.
+// OPEN, as its first candidate. Until it returns, the publications table
+// holds that inode at the name for the staging's client. err is a hydration
+// or checkpoint error, before any submission; linkErr is what the link
+// returned.
 func (s *Server) linkFirstCandidate(stagingID vfs.InodeID, meta staging.Meta, sf staging.File) (c staging.Candidate, linkErr, err error) {
+	if meta.ClientID != 0 {
+		target := mutationTarget{dirID: meta.DirID, name: meta.FileName}
+		defer s.publications.begin(target, meta.ClientID, stagingID)()
+	}
 	if err := s.hydrateForPublication(sf); err != nil {
 		return staging.Candidate{}, nil, err
 	}
