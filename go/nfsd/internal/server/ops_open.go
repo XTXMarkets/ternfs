@@ -1504,7 +1504,9 @@ func writeOpenResponse(
 ) uint32 {
 	ew := w.AppendResarray_Open()
 	state := response.state
-	st.setCurrentFH(state.FileID)
+	// The file is the one the OPEN named, or is in the directory it named,
+	// which holds a file only inside an export.
+	st.setCurrentFH(state.FileID, st.currentExport)
 	st.setCurrentStateID(state.ID, state.Generation)
 	okW := ew.SetValue_Nfs4Ok()
 
