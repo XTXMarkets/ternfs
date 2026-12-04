@@ -1061,9 +1061,9 @@ func TestLinuxRecoveryOfFreshCreateAcrossRestart(t *testing.T) {
 // linkFault, when set, runs each LinkFile of a user file in place of the
 // link: it may apply it with link, and returns what the LinkFile reports.
 // scrapTimeouts and statTimeouts answer that many ScrapFile and Stat calls
-// with TIMEOUT, and onSetTime runs before each SetTime. Once counting is
-// on it records, in order, the constructions, links and scraps the backend
-// carried out.
+// with TIMEOUT, and onSetTime and onLookup run before each SetTime and
+// Lookup. Once counting is on it records, in order, the constructions, links
+// and scraps the backend carried out.
 type publishFaultVFS struct {
 	vfs.TernVFS
 	mu            sync.Mutex
@@ -1080,6 +1080,7 @@ type publishFaultVFS struct {
 	namespaceErr  error
 	onScrap       func(id vfs.InodeID) error // runs before each scrap; an error is the scrap's answer
 	onSetTime     func(id vfs.InodeID)
+	onLookup      func(name string)
 	counting      bool
 	links         int
 	events        []string
@@ -1197,6 +1198,12 @@ func (fs *publishFaultVFS) faults() (string, error, error, error) {
 func (fs *publishFaultVFS) Lookup(dir vfs.InodeID, name string) (vfs.InodeID, error) {
 	if lookup, _, _, _ := fs.faults(); lookup != "" && lookup == name {
 		return 0, msgs.TIMEOUT
+	}
+	fs.mu.Lock()
+	hook := fs.onLookup
+	fs.mu.Unlock()
+	if hook != nil {
+		hook(name)
 	}
 	return fs.TernVFS.Lookup(dir, name)
 }
@@ -2674,6 +2681,62 @@ func TestReadOpenOfPublishingHandleWaits(t *testing.T) {
 	}
 }
 
+// The sequence a Linux client sends for a save followed by opens of the
+// same path: a read OPEN and then a write OPEN of the handle a LOOKUP
+// returned during the upload. Both wait for the CLOSE. The write OPEN
+// upgrades the read open, and a READ through the reader's stateid sees
+// what the writer wrote.
+func TestWriteOpenOfPublishingHandleWaitsAndUpgrades(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "original")
+	readConn, readXID := f.sameClient(t)
+	writeConn, writeXID := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	handle := lookupFH(t, readConn, readXID, "doc")
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	// The write OPEN, once past the CLOSE, waits in its name lookup until
+	// the read OPEN has returned, so that it upgrades that open.
+	readReturned := make(chan struct{})
+	var uploaded atomic.Bool
+	var holdOnce sync.Once
+	f.fs.set(func() {
+		f.fs.onLookup = func(name string) {
+			if name == "doc" && uploaded.Load() {
+				holdOnce.Do(func() { <-readReturned })
+			}
+		}
+	})
+	defer testutil.CloseSignal(readReturned)
+	reading := openByHandleAsync(t, readConn, readXID, f.clientID, "o", handle, nfs4.OPEN4_SHARE_ACCESS_READ)
+	testutil.AssertBlocked(t, reading, "read OPEN of the publishing handle")
+	writing := openByHandleAsync(t, writeConn, writeXID, f.clientID, "o", handle, nfs4.OPEN4_SHARE_ACCESS_BOTH)
+	testutil.AssertBlocked(t, writing, "write OPEN of the publishing handle")
+	f.mustNoOpenOf(t, stagingID, "during the upload")
+	uploaded.Store(true)
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	read := testutil.AwaitValue(t, reading, "the read OPEN")
+	testutil.CloseSignal(readReturned)
+	write := testutil.AwaitValue(t, writing, "the write OPEN")
+	if read.status != nfs4.NFS4_OK || write.status != nfs4.NFS4_OK || !bytes.Equal(write.fh, handle) {
+		t.Fatalf("read OPEN %s, write OPEN %s %x", nfs4.Nfsstat4Name(read.status), nfs4.Nfsstat4Name(write.status), write.fh)
+	}
+	readSeq, writeSeq := binary.BigEndian.Uint32(read.sid[:4]), binary.BigEndian.Uint32(write.sid[:4])
+	if !bytes.Equal(read.sid[4:], write.sid[4:]) || writeSeq != readSeq+1 {
+		t.Fatalf("write OPEN stateid %x, want the read open's %x upgraded", write.sid, read.sid)
+	}
+	writeFileAt(t, writeConn, writeXID, handle, write.sid, 0, []byte("FIRST"))
+	current := read.sid
+	binary.BigEndian.PutUint32(current[:4], 0)
+	if status, data := readStateid(t, readConn, readXID, handle, current); status != nfs4.NFS4_OK || data != "FIRSTnal" {
+		t.Fatalf("READ through the reader's stateid %s %q, want the writer's bytes", nfs4.Nfsstat4Name(status), data)
+	}
+}
+
 // A WRITE during the upload makes the CLOSE publish through a fresh
 // transient over the staging inode it linked first. A write OPEN of that
 // inode sent during the upload waits, then answers STALE, since the name
@@ -2811,5 +2874,31 @@ func TestOpenOfRecoveredStagingHandle(t *testing.T) {
 				t.Fatalf("doc holds %q, want v3", data)
 			}
 		})
+	}
+}
+
+// A failed first attempt whose staging a read open of the old handle
+// borrows quarantines the staging. A READ with the anonymous stateid of the
+// staging inode's handle, taken during the upload, answers IO, as that
+// reader's READ does.
+func TestQuarantinedPublishingHandleReadsIO(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	f.reader(t, "doc")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, rejectLink)
+	handle := lookupFH(t, conn, xid, "doc")
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4ERR_IO {
+		t.Fatalf("CLOSE %s, want IO", nfs4.Nfsstat4Name(got))
+	}
+	if !f.store.Failed(stagingID) {
+		t.Fatal("the staging was not quarantined for its reader")
+	}
+	if status, data := readStateid(t, conn, xid, handle, [16]byte{}); status != nfs4.NFS4ERR_IO {
+		t.Fatalf("READ of the quarantined staging's handle %s %q, want IO", nfs4.Nfsstat4Name(status), data)
 	}
 }

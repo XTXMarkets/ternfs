@@ -107,6 +107,12 @@ until it looked the name up again. See the
 Aliases exist so a client sees its own save through the handle it holds.
 They are not seen by other clients and do not replace a fresh lookup.
 
+While a client's CLOSE makes its first attempt to publish, that client's
+LOOKUP returns the staging's transient inode, which is the inode the name
+will hold. A handle can therefore name a transient while its upload runs;
+the staging answers GETATTR and READ for it. An OPEN of that handle waits
+for the CLOSE. Other clients see the version once it is linked.
+
 A read `CLAIM_FH` OPEN needs only the inode. A writable one needs a
 publication target. A bounded table of 65,536 pathname hints remembers
 where LOOKUP and OPEN saw files; each hint is checked against the current

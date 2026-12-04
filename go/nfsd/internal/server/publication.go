@@ -64,3 +64,12 @@ func (p *publications) lookup(clientID uint64, dirID vfs.InodeID, name string) (
 	}
 	return entry.id, true
 }
+
+// lookupName returns the inode clientID sees at name in dirID: the staging
+// inode a CLOSE of its own is publishing there, else what the backend names.
+func (s *Server) lookupName(clientID uint64, dirID vfs.InodeID, name string) (vfs.InodeID, error) {
+	if id, ok := s.publications.lookup(clientID, dirID, name); ok {
+		return id, nil
+	}
+	return s.fs.Lookup(dirID, name)
+}
