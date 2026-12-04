@@ -52,8 +52,8 @@ build tag and starts a registry, block services, CDC and metadata shards.
 `make test-cluster` runs it in `./internal/server` and requires `ss` from
 iproute2 to check the fixed registry UDP port 55556.
 Do not run two copies against that port. The test harness builds backend
-binaries unless given its `-binaries-dir` argument. These tagged tests are
-not selected by the current CI workflow.
+binaries unless given its `-binaries-dir` argument. CI runs the `TestTern`
+tests; see [CI](#ci).
 
 Local-backend tests do not reproduce native UDP retransmission, snapshot
 collection or partially completed native file uploads. Tests named
@@ -107,7 +107,7 @@ make test-libnfs TEST_ARGS='-registry HOST:PORT' \
 ```
 
 `-short` skips timed cases. `LIBNFS_TIMEOUT` overrides the default
-15-minute test timeout. This suite is not currently selected by CI.
+15-minute test timeout. CI runs this suite with `-short`.
 
 ## pynfs
 
@@ -253,6 +253,29 @@ directory 0755. Samba checks a user's access against those, so without
 make directories. The share's `valid users` is therefore the only access
 control, and the suite says nothing about permissions.
 
+## CI
+
+[ci.sh](ci.sh) runs the suites that need a cluster against prebuilt backend
+binaries: the `TestTern` tests in `internal/server`, libnfs with `-short`,
+and the functional scripts through the kernel client in QEMU. Each suite
+starts its own cluster. The [CI workflow](../../../.github/workflows/main.yml)
+runs it on the runner after the build, through `./ci.py --nfsd --docker`,
+with Ubuntu's `linux-image-virtual` kernel in the guest. It does not run
+pynfs or Samba.
+
+```sh
+./ci.py --build --nfsd                  # from the repository root
+./ci.sh /path/to/binaries               # from go/nfsd/test
+KERNEL_VERSION=6.1.0-57-amd64 ./ci.sh /path/to/binaries
+```
+
+Without `KERNEL_VERSION` the script picks the newest installed `-generic`
+kernel. It runs only the `TestTern` tests with the `ternnfs` tag. The
+package's untagged tests already run in the plain `go test`, and some of them
+measure the whole process's heap, which the cluster client in the same
+process disturbs. Run directories go under `ci-tmp` here unless `TMPDIR` is
+set. Failed runs keep theirs, and CI uploads their logs.
+
 ## Separate CI NFS integration
 
 From the repository root, with the Ubuntu Noble cloud image the
@@ -278,5 +301,5 @@ publication are covered by the raw protocol tests in `internal/server`.
 Each workload unmounts and stops its daemon before namespace cleanup,
 which deletes the whole filesystem. Run this only against
 the temporary test cluster. The
-[CI workflow](../../../.github/workflows/main.yml) selects this kernel-client
-path; it does not select the separate libnfs, pynfs or functional QEMU suites.
+[CI workflow](../../../.github/workflows/main.yml) runs this kernel-client
+path as well as the suites in [CI](#ci).
