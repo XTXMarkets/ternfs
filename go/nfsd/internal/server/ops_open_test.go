@@ -1902,6 +1902,51 @@ func (f *publishFixture) delayedWriter(t *testing.T, name, data string) ([16]byt
 	return sid, fh, stagingID
 }
 
+// holdUpload sends the CLOSE of sid on fh on the fixture's connection and
+// returns once the backend holds that CLOSE's link of the staging inode
+// stagingID, its first upload. After release the link ends with finish,
+// which may apply it with link; closed then carries the CLOSE's status.
+// Other links apply.
+func (f *publishFixture) holdUpload(t *testing.T, fh []byte, sid [16]byte, stagingID vfs.InodeID, finish func(link func() error) error) (release func(), closed <-chan uint32) {
+	t.Helper()
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.fs.onLink(func(_ int, id vfs.InodeID, _ vfs.Cookie, link func() error) error {
+		held := false
+		if id == stagingID {
+			once.Do(func() { held = true })
+		}
+		if !held {
+			return link()
+		}
+		close(entered)
+		<-gate
+		return finish(link)
+	})
+	release = func() { testutil.CloseSignal(gate) }
+	t.Cleanup(release)
+	done := make(chan uint32, 1)
+	go func() { done <- closeFileStatus(t, f.conn, f.xid, fh, sid) }()
+	testutil.AwaitSignal(t, entered, "the CLOSE's upload")
+	return release, done
+}
+
+// rejectLink is a held upload's finish that refuses the link.
+func rejectLink(func() error) error { return errors.New("injected link rejection") }
+
+// sameClient connects again as the fixture's client, for requests sent
+// while the fixture's connection waits for a reply.
+func (f *publishFixture) sameClient(t *testing.T) (net.Conn, *uint32) {
+	t.Helper()
+	conn := dial(t, f.addr)
+	t.Cleanup(func() { conn.Close() })
+	xid := uint32(9000)
+	if id := setupClient(t, conn, &xid); id != f.clientID {
+		t.Fatalf("second connection is client %d, want %d", id, f.clientID)
+	}
+	return conn, &xid
+}
+
 // A writer whose CLOSE answered DELAY, for its link, its base hydration or
 // its timestamp-only update, which libnfs gives up, is not handed a later
 // writer's staging: another owner joining it is bound to the sidecar, and
@@ -2574,5 +2619,22 @@ func TestCloseFinalVersionCheckOrdersStableWrites(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A read OPEN of a staging inode that a failed first attempt never linked
+// answers STALE, so the client looks the name up again.
+func TestReadOpenOfUnlinkedPublishingHandleIsStale(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, rejectLink)
+	handle := vfs.InodeIDToFH(stagingID)
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4ERR_IO {
+		t.Fatalf("CLOSE %s, want IO", nfs4.Nfsstat4Name(got))
+	}
+	if status, _, _ := openByHandle(t, conn, xid, f.clientID, "reader", handle, nfs4.OPEN4_SHARE_ACCESS_READ); status != nfs4.NFS4ERR_STALE {
+		t.Fatalf("read OPEN of the unlinked handle %s, want STALE", nfs4.Nfsstat4Name(status))
 	}
 }

@@ -1041,7 +1041,7 @@ func (s *Server) openRetry(args nfs4.OPEN4args, st *compoundState, w *nfs4.COMPO
 			}
 			if access&nfs4.OPEN4_SHARE_ACCESS_WRITE == 0 {
 				if _, err := s.fs.Stat(fileID); err != nil {
-					return fail(s.errToNFS(err))
+					return fail(s.handleErrToNFS(err))
 				}
 				targetID, publishedID = s.clientView(clientID, fileID), fileID
 				break

@@ -19,7 +19,7 @@ func TestGoneInodeIsStale(t *testing.T) {
 	conn := dial(t, addr)
 	defer conn.Close()
 	xid := uint32(1)
-	setupClient(t, conn, &xid)
+	clientID := setupClient(t, conn, &xid)
 
 	gone := func(typ uint64) []byte { return vfs.InodeIDToFH(vfs.MakeInodeID(typ, 1<<40)) }
 	file, dir, link := gone(vfs.InodeTypeFile), gone(vfs.InodeTypeDir), gone(vfs.InodeTypeSymlink)
@@ -67,5 +67,8 @@ func TestGoneInodeIsStale(t *testing.T) {
 	}
 	if status := setMtimeStatus(t, conn, &xid, file, [16]byte{}, 1_000_000); status != nfs4.NFS4ERR_STALE {
 		t.Errorf("SETATTR mtime of a gone inode: %s, want NFS4ERR_STALE", nfs4.Nfsstat4Name(status))
+	}
+	if status, _, _ := openByHandle(t, conn, &xid, clientID, "reader", file, nfs4.OPEN4_SHARE_ACCESS_READ); status != nfs4.NFS4ERR_STALE {
+		t.Errorf("read OPEN of a gone inode: %s, want NFS4ERR_STALE", nfs4.Nfsstat4Name(status))
 	}
 }
