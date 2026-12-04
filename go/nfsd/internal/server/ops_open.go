@@ -1028,6 +1028,13 @@ func (s *Server) openRetry(args nfs4.OPEN4args, st *compoundState, w *nfs4.COMPO
 			// no name. A write publishes at the file's name, which TernFS
 			// cannot derive from the inode.
 			fileID := st.currentID
+			// A handle that is a linked staging inode may be one a CLOSE is
+			// publishing. Wait for that CLOSE: the open is then of a published
+			// inode.
+			if meta, ok := s.stagingStore.GetMeta(fileID); ok && !meta.Unlinked {
+				_, _, unlock := s.lockStagingTarget(fileID)
+				unlock()
+			}
 			if status := requireRegularFile(fileID); status != nfs4.NFS4_OK {
 				if fileID.Type() == vfs.InodeTypeSymlink {
 					status = nfs4.NFS4ERR_SYMLINK

@@ -1931,6 +1931,9 @@ func (f *publishFixture) holdUpload(t *testing.T, fh []byte, sid [16]byte, stagi
 	return release, done
 }
 
+// applyLink is a held upload's finish that applies the link.
+func applyLink(link func() error) error { return link() }
+
 // rejectLink is a held upload's finish that refuses the link.
 func rejectLink(func() error) error { return errors.New("injected link rejection") }
 
@@ -1945,6 +1948,30 @@ func (f *publishFixture) sameClient(t *testing.T) (net.Conn, *uint32) {
 		t.Fatalf("second connection is client %d, want %d", id, f.clientID)
 	}
 	return conn, &xid
+}
+
+type openResult struct {
+	status uint32
+	sid    [16]byte
+	fh     []byte
+}
+
+// openByHandleAsync sends openByHandle and delivers its result.
+func openByHandleAsync(t *testing.T, conn net.Conn, xid *uint32, clientID uint64, owner string, fh []byte, access uint32) <-chan openResult {
+	opened := make(chan openResult, 1)
+	go func() {
+		status, sid, gotFH := openByHandle(t, conn, xid, clientID, owner, fh, access)
+		opened <- openResult{status, sid, gotFH}
+	}()
+	return opened
+}
+
+// mustNoOpenOf fails if the fixture's client has an open of handle id.
+func (f *publishFixture) mustNoOpenOf(t *testing.T, id vfs.InodeID, when string) {
+	t.Helper()
+	if opens := f.srv.opens.ClientOpens(incarnationForTest(t, f.srv, f.clientID), id); len(opens) != 0 {
+		t.Fatalf("%d opens of handle %v %s", len(opens), id, when)
+	}
 }
 
 // A writer whose CLOSE answered DELAY, for its link, its base hydration or
@@ -2622,6 +2649,73 @@ func TestCloseFinalVersionCheckOrdersStableWrites(t *testing.T) {
 	}
 }
 
+// A read OPEN of the writer's staging inode during the upload waits for the
+// publishing CLOSE and records no open meanwhile. It is then an open of the
+// published inode.
+func TestReadOpenOfPublishingHandleWaits(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	handle := vfs.InodeIDToFH(stagingID)
+	opened := openByHandleAsync(t, conn, xid, f.clientID, "reader", handle, nfs4.OPEN4_SHARE_ACCESS_READ)
+	testutil.AssertBlocked(t, opened, "read OPEN of the publishing handle")
+	f.mustNoOpenOf(t, stagingID, "during the upload")
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	read := testutil.AwaitValue(t, opened, "the read OPEN")
+	if read.status != nfs4.NFS4_OK || !bytes.Equal(read.fh, handle) {
+		t.Fatalf("read OPEN %s %x", nfs4.Nfsstat4Name(read.status), read.fh)
+	}
+	if status, data := readStateid(t, conn, xid, handle, read.sid); status != nfs4.NFS4_OK || data != "saved" {
+		t.Fatalf("READ through the open %s %q, want the closed data", nfs4.Nfsstat4Name(status), data)
+	}
+}
+
+// A WRITE during the upload makes the CLOSE publish through a fresh
+// transient over the staging inode it linked first. A write OPEN of that
+// inode sent during the upload waits, then answers STALE, since the name
+// holds another inode; a read OPEN of it opens the older published version.
+func TestOpenOfPublishingHandleAfterFreshPublication(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	readConn, readXID := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, func(link func() error) error {
+		if err := link(); err != nil {
+			return err
+		}
+		stageWrite(t, f.store, stagingID, 0, "LATER")
+		return nil
+	})
+	handle := vfs.InodeIDToFH(stagingID)
+	writing := openByHandleAsync(t, conn, xid, f.clientID, "writer", handle, nfs4.OPEN4_SHARE_ACCESS_BOTH)
+	testutil.AssertBlocked(t, writing, "write OPEN of the publishing handle")
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	if write := testutil.AwaitValue(t, writing, "the write OPEN"); write.status != nfs4.NFS4ERR_STALE {
+		t.Fatalf("write OPEN of the replaced handle %s, want STALE", nfs4.Nfsstat4Name(write.status))
+	}
+	status, rsid, _ := openByHandle(t, readConn, readXID, f.clientID, "reader", handle, nfs4.OPEN4_SHARE_ACCESS_READ)
+	if status != nfs4.NFS4_OK {
+		t.Fatalf("read OPEN of the replaced handle %s", nfs4.Nfsstat4Name(status))
+	}
+	if status, data := readStateid(t, readConn, readXID, handle, rsid); status != nfs4.NFS4_OK || data != "saved" {
+		t.Fatalf("READ of the replaced version %s %q, want the older bytes", nfs4.Nfsstat4Name(status), data)
+	}
+	published := mustPublished(t, f.fs.TernVFS, "doc", "LATER")
+	if published == stagingID {
+		t.Fatal("published the staging inode, not a fresh transient")
+	}
+	if got := lookupFH(t, readConn, readXID, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(published)) {
+		t.Fatalf("LOOKUP after the publication returned %x, want the fresh transient %v", got, published)
+	}
+}
+
 // A read OPEN of a staging inode that a failed first attempt never linked
 // answers STALE, so the client looks the name up again.
 func TestReadOpenOfUnlinkedPublishingHandleIsStale(t *testing.T) {
@@ -2636,5 +2730,86 @@ func TestReadOpenOfUnlinkedPublishingHandleIsStale(t *testing.T) {
 	}
 	if status, _, _ := openByHandle(t, conn, xid, f.clientID, "reader", handle, nfs4.OPEN4_SHARE_ACCESS_READ); status != nfs4.NFS4ERR_STALE {
 		t.Fatalf("read OPEN of the unlinked handle %s, want STALE", nfs4.Nfsstat4Name(status))
+	}
+}
+
+// A read OPEN by name during the upload waits for the CLOSE and opens what
+// it published. A guard: OPEN by name is unchanged.
+func TestReadOpenByNameDuringUploadWaits(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	opened := make(chan openResult, 1)
+	go func() {
+		status, rsid, gotFH, _ := openFileForOwner(t, conn, xid, f.clientID, "reader", "doc", nfs4.OPEN4_SHARE_ACCESS_READ, false, false)
+		opened <- openResult{status, rsid, gotFH}
+	}()
+	testutil.AssertBlocked(t, opened, "read OPEN of the name")
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	read := testutil.AwaitValue(t, opened, "the read OPEN")
+	if read.status != nfs4.NFS4_OK || !bytes.Equal(read.fh, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("read OPEN %s %x, want the published staging inode %v", nfs4.Nfsstat4Name(read.status), read.fh, stagingID)
+	}
+}
+
+// After a restart, a recovered staging whose own inode is linked at the
+// name, by a link that applied and timed out with a WRITE after it, is
+// opened by that inode's handle as on main: for read, seeing the recovered
+// writes, and for write by its owner, which recovers the writer. One whose
+// inode never linked answers STALE to a read OPEN of that handle.
+func TestOpenOfRecoveredStagingHandle(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("linked=%t", linked), func(t *testing.T) {
+			f, pf := newPublishReplayFixture(t)
+			state, fh := openCreateFile(t, f.conn, &f.xid, f.wire, "doc")
+			writeFileAt(t, f.conn, &f.xid, fh, state, 0, []byte("v1"))
+			stagingID := stagingIDForTest(t, f.store, state)
+			pf.onLink(func(n int, _ vfs.InodeID, _ vfs.Cookie, link func() error) error {
+				if n > 1 {
+					return link()
+				}
+				if linked {
+					if err := link(); err != nil {
+						return err
+					}
+					stageWrite(t, f.store, stagingID, 0, "v2")
+				}
+				return msgs.TIMEOUT
+			})
+			if got := f.closeStatus(fh, state); got != nfs4.NFS4ERR_DELAY {
+				t.Fatalf("CLOSE %s, want DELAY", nfs4.Nfsstat4Name(got))
+			}
+			f.restart()
+			if _, ok := f.store.GetMeta(stagingID); !ok {
+				t.Fatal("no recovered staging")
+			}
+			handle := vfs.InodeIDToFH(stagingID)
+			status, rsid, _ := openByHandle(t, f.conn, &f.xid, f.wire, "reader", handle, nfs4.OPEN4_SHARE_ACCESS_READ)
+			if !linked {
+				if status != nfs4.NFS4ERR_STALE {
+					t.Fatalf("read OPEN of the unlinked staging's handle %s, want STALE", nfs4.Nfsstat4Name(status))
+				}
+				return
+			}
+			if status != nfs4.NFS4_OK {
+				t.Fatalf("read OPEN of the recovered staging's handle %s", nfs4.Nfsstat4Name(status))
+			}
+			if status, data := readStateid(t, f.conn, &f.xid, handle, rsid); status != nfs4.NFS4_OK || data != "v2" {
+				t.Fatalf("READ %s %q, want the recovered v2", nfs4.Nfsstat4Name(status), data)
+			}
+			status, wsid, wfh := openByHandle(t, f.conn, &f.xid, f.wire, "test-owner-doc", handle, nfs4.OPEN4_SHARE_ACCESS_BOTH)
+			if status != nfs4.NFS4_OK || !bytes.Equal(wfh, handle) {
+				t.Fatalf("write OPEN of the recovered staging's handle %s %x", nfs4.Nfsstat4Name(status), wfh)
+			}
+			writeFileAt(t, f.conn, &f.xid, handle, wsid, 0, []byte("v3"))
+			closeFile(t, f.conn, &f.xid, handle, wsid)
+			if data, _ := readRoot(t, f.root, "doc"); data != "v3" {
+				t.Fatalf("doc holds %q, want v3", data)
+			}
+		})
 	}
 }
