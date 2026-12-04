@@ -485,7 +485,8 @@ is the list; each entry says where the handling is described.
 Locks across packages are taken in this order:
 
 1. Pathname locks, which serialize namespace changes, writable OPEN,
-   CLOSE, recovery and cleanup of a target.
+   CLOSE, recovery and cleanup of a target, and a SETATTR of times on a
+   handle that is a linked staging inode.
 2. The openstate file lock, by filehandle, which serializes OPEN, CLOSE and
    OPEN_DOWNGRADE of one file, and a SETATTR of times through the client's
    view; see [openstate](internal/openstate/README.md#locking).
