@@ -39,12 +39,6 @@ const (
 	cbMaxDelays      = 3
 )
 
-// Variables so tests can shorten them.
-var (
-	cbTimeout      = 10 * time.Second
-	cbDelayBackoff = 100 * time.Millisecond
-)
-
 type cbPath uint8
 
 const (
@@ -281,7 +275,7 @@ func (cb *cbSender) deliver(seq, target uint32) bool {
 			return true
 		}
 		select {
-		case <-time.After(cbDelayBackoff << (delays - 1)):
+		case <-time.After(cb.s.cbDelayBackoff << (delays - 1)):
 		case <-cb.cancel:
 			return true
 		}
@@ -317,7 +311,7 @@ func (cb *cbSender) call(conn *rpcConnection, seq, target uint32) (cbOutcome, bo
 		conn.cancelCall(call)
 		return cbRetry, false
 	}
-	timer := time.NewTimer(cbTimeout)
+	timer := time.NewTimer(cb.s.cbTimeout)
 	defer timer.Stop()
 	timeout := timer.C
 	for {
@@ -372,7 +366,7 @@ func (s *Server) probe(conn *rpcConnection, program uint32, sec callbackSec) {
 		conn.cancelCall(call)
 		return
 	}
-	timer := time.NewTimer(cbTimeout)
+	timer := time.NewTimer(s.cbTimeout)
 	defer timer.Stop()
 	timeout := timer.C
 	for {
