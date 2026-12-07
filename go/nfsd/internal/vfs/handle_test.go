@@ -52,21 +52,21 @@ func TestSignedHandles(t *testing.T) {
 		}
 	}
 
-	wantHandleError(t, fs, "a bare inode id", InodeIDToFH(file), nfs4.NFS4ERR_STALE)
+	wantHandleError(t, fs, "a bare inode id", InodeIDToFH(file), nfs4.NFS4ERR_BADHANDLE)
 	wantHandleError(t, fs, "a handle of no known size", fileFH[:20], nfs4.NFS4ERR_BADHANDLE)
 	// A client holding handles of one export cannot make one for an inode
 	// it guessed, or move one into another export.
 	forged := bytes.Clone(fileFH)
 	copy(forged, InodeIDToFH(top))
-	wantHandleError(t, fs, "a handle with another inode id", forged, nfs4.NFS4ERR_STALE)
+	wantHandleError(t, fs, "a handle with another inode id", forged, nfs4.NFS4ERR_BADHANDLE)
 	forged = bytes.Clone(fileFH)
 	copy(forged[8:], InodeIDToFH(other))
-	wantHandleError(t, fs, "a handle with another export", forged, nfs4.NFS4ERR_STALE)
+	wantHandleError(t, fs, "a handle with another export", forged, nfs4.NFS4ERR_BADHANDLE)
 	forged = bytes.Clone(fileFH)
 	forged[len(forged)-1] ^= 1
-	wantHandleError(t, fs, "a handle with another MAC", forged, nfs4.NFS4ERR_STALE)
-	// Even a correctly signed handle names only a current export, or a
-	// directory above the exports.
+	wantHandleError(t, fs, "a handle with another MAC", forged, nfs4.NFS4ERR_BADHANDLE)
+	// A correctly signed handle names only a current export, or a directory
+	// above the exports; others have been revoked.
 	wantHandleError(t, fs, "a signed handle of a hidden directory", fs.AppendHandle(nil, top, 0), nfs4.NFS4ERR_STALE)
 	wantHandleError(t, fs, "a handle signed for no export", fs.AppendHandle(nil, file, 0), nfs4.NFS4ERR_STALE)
 
@@ -80,7 +80,7 @@ func TestSignedHandles(t *testing.T) {
 	}
 	// A handle signed with a secret that has since changed is stale.
 	changed := signedExports(t, inner, exports, bytes.Repeat([]byte{0x07}, 32))
-	wantHandleError(t, changed, "a handle signed with a changed secret", fileFH, nfs4.NFS4ERR_STALE)
+	wantHandleError(t, changed, "a handle signed with a changed secret", fileFH, nfs4.NFS4ERR_BADHANDLE)
 }
 
 // Without a handle secret a filehandle is the bare inode id.
@@ -101,7 +101,7 @@ func TestUnsignedHandles(t *testing.T) {
 	}
 	// A handle from when there was a secret.
 	signed := signedExports(t, inner, []string{"/projects/alpha"}, testHandleSecret)
-	wantHandleError(t, fs, "a signed handle", signed.AppendHandle(nil, file, alpha), nfs4.NFS4ERR_STALE)
+	wantHandleError(t, fs, "a signed handle", signed.AppendHandle(nil, file, alpha), nfs4.NFS4ERR_BADHANDLE)
 	wantHandleError(t, fs, "a handle of no known size", fh[:4], nfs4.NFS4ERR_BADHANDLE)
 }
 

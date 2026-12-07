@@ -194,13 +194,17 @@ func TestSignedFilehandles(t *testing.T) {
 	}
 	forged := bytes.Clone(fileFH)
 	copy(forged, vfs.InodeIDToFH(inodeAt("hidden")))
-	for what, fh := range map[string][]byte{
-		"a bare inode id":                       vfs.InodeIDToFH(file),
-		"a handle with another inode id":        forged,
-		"a signed handle of a hidden directory": fs.AppendHandle(nil, inodeAt("hidden"), 0),
+	for _, tc := range []struct {
+		what   string
+		fh     []byte
+		status uint32
+	}{
+		{"a bare inode id", vfs.InodeIDToFH(file), nfs4.NFS4ERR_BADHANDLE},
+		{"a handle with another inode id", forged, nfs4.NFS4ERR_BADHANDLE},
+		{"a signed handle of a hidden directory", fs.AppendHandle(nil, inodeAt("hidden"), 0), nfs4.NFS4ERR_STALE},
 	} {
-		if status := putfhStatus(fh); status != nfs4.NFS4ERR_STALE {
-			t.Errorf("PUTFH of %s: %s, want NFS4ERR_STALE", what, nfs4.Nfsstat4Name(status))
+		if status := putfhStatus(tc.fh); status != tc.status {
+			t.Errorf("PUTFH of %s: %s, want %s", tc.what, nfs4.Nfsstat4Name(status), nfs4.Nfsstat4Name(tc.status))
 		}
 	}
 	if status := putfhStatus(fileFH[:12]); status != nfs4.NFS4ERR_BADHANDLE {

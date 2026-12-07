@@ -347,18 +347,21 @@ Servers that clients move between, as in a
 [failover](#failover-with-the-staging-directory), need the same secret.
 Keep it where a replacement server can read it.
 
-Setting, changing or removing the secret makes every filehandle given out
-before it stale, the mounts' roots included: the server answers
-`NFS4ERR_STALE`. Expect to remount every client. This has not been
-measured with a Linux client. Removing an export makes its handles stale
-and leaves the other exports' handles valid; adding one changes nothing
-for the others.
+Setting, changing or removing the secret invalidates every filehandle
+given out before it, the mounts' roots included: the server answers
+`NFS4ERR_BADHANDLE`, as it does to a forged handle. Expect to remount
+every client. This has not been measured with a Linux client. Removing an
+export revokes its handles, which get `NFS4ERR_STALE`, and leaves the
+other exports' handles valid; adding one changes nothing for the others.
 
 The secret is read once, at startup. A server that cannot read it, because
 its file is missing, exits without serving.
 
-A refused filehandle counts in `eggsfs_nfsd_ops_count` as a PUTFH with
-status `NFS4ERR_STALE`, which PUTFH answers for nothing else.
+`eggsfs_nfsd_ops_count` counts both answers to PUTFH. `NFS4ERR_BADHANDLE`
+is a handle the server could not have given out: forged, corrupt, or from
+before the secret changed. Outside a change of secret it means a client is
+making up handles, so alert on it. `NFS4ERR_STALE` is a handle revoked by
+removing an export.
 
 ### Samba
 

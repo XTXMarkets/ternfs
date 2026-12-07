@@ -86,16 +86,13 @@ func (x *ExportedTernVFS) AppendHandle(buf []byte, id InodeID, export InodeID) [
 }
 
 // ResolveHandle returns the inode a filehandle names and its export. A
-// handle of the wrong size is NFS4ERR_BADHANDLE. One this server would not
-// have given out is NFS4ERR_STALE, as is a handle from before the exports
-// or the secret changed: a client then looks the file up again.
+// handle this server could not have given out is NFS4ERR_BADHANDLE: the
+// wrong size, or a MAC that does not verify. That is a forged or corrupt
+// handle, or one from before the handle secret changed. A handle with a
+// valid MAC whose export is no longer exported, or whose directory is no
+// longer above the exports, is NFS4ERR_STALE: it has been revoked.
 func (x *ExportedTernVFS) ResolveHandle(fh []byte) (id InodeID, export InodeID, err error) {
 	if len(fh) != x.HandleSize() {
-		// The other size is a handle from before the handle secret was
-		// set or removed.
-		if len(fh) == bareHandleSize || len(fh) == signedHandleSize {
-			return 0, 0, errStaleHandle
-		}
 		return 0, 0, errBadHandle
 	}
 	id = InodeID(binary.BigEndian.Uint64(fh))
@@ -104,7 +101,7 @@ func (x *ExportedTernVFS) ResolveHandle(fh []byte) (id InodeID, export InodeID, 
 	}
 	want := x.handleMAC(fh[:16])
 	if !hmac.Equal(fh[16:], want[:]) {
-		return 0, 0, errStaleHandle
+		return 0, 0, errBadHandle
 	}
 	// A valid MAC from before the exports changed may name an export that
 	// is gone, or a directory that is no longer above one.
