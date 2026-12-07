@@ -75,7 +75,7 @@ func (s *Server) opGetattr(args nfs4.GETATTR4args, st *compoundState, w *nfs4.CO
 	respMask[2] = reqMask[2] & supportedAttrs2
 
 	faw := okW.StartObjAttributes()
-	attrBuf := encodeAttrs(respMask, s.owner, st.currentID, ni)
+	attrBuf := s.encodeAttrs(respMask, st.currentID, st.currentExport, ni)
 	okW.Resume(writeFattr(&faw, respMask[:], attrBuf))
 	ew.Resume(okW.Finish())
 	w.Resume(ew.Finish())
@@ -88,7 +88,7 @@ func (s *Server) opNverify(args nfs4.NVERIFY4args, st *compoundState, w *nfs4.CO
 		r := w.AppendResarray_Nverify()
 		return finishStatusResponse(&r, nfs4.NFS4ERR_NOFILEHANDLE)
 	}
-	same, status := s.verifyAttrs(st.currentID, s.clientView(st.clientID, st.currentID), args.ObjAttributes())
+	same, status := s.verifyAttrs(st.currentID, st.currentExport, s.clientView(st.clientID, st.currentID), args.ObjAttributes())
 	if status != nfs4.NFS4_OK {
 		r := w.AppendResarray_Nverify()
 		return finishStatusResponse(&r, status)
@@ -323,7 +323,7 @@ func (s *Server) opVerify(args nfs4.VERIFY4args, st *compoundState, w *nfs4.COMP
 		r := w.AppendResarray_Verify()
 		return finishStatusResponse(&r, nfs4.NFS4ERR_NOFILEHANDLE)
 	}
-	same, status := s.verifyAttrs(st.currentID, s.clientView(st.clientID, st.currentID), args.ObjAttributes())
+	same, status := s.verifyAttrs(st.currentID, st.currentExport, s.clientView(st.clientID, st.currentID), args.ObjAttributes())
 	if status != nfs4.NFS4_OK {
 		r := w.AppendResarray_Verify()
 		return finishStatusResponse(&r, status)
@@ -338,9 +338,9 @@ func (s *Server) opVerify(args nfs4.VERIFY4args, st *compoundState, w *nfs4.COMP
 
 // verifyAttrs compares the supplied fattr4 against the current file's attributes.
 // Returns (same bool, status uint32). If status != NFS4_OK, comparison failed.
-// verifyAttrs compares supplied against the attributes of handle id as
-// seen through dataID.
-func (s *Server) verifyAttrs(id, dataID vfs.InodeID, supplied nfs4.Fattr4) (bool, uint32) {
+// verifyAttrs compares supplied against the attributes of handle id of
+// export as seen through dataID.
+func (s *Server) verifyAttrs(id, export, dataID vfs.InodeID, supplied nfs4.Fattr4) (bool, uint32) {
 	ni, err := s.stat(dataID)
 	if err != nil {
 		return false, s.handleErrToNFS(err)
@@ -352,7 +352,7 @@ func (s *Server) verifyAttrs(id, dataID vfs.InodeID, supplied nfs4.Fattr4) (bool
 	}
 
 	// Encode what we would return for these attributes.
-	expected := encodeAttrs(mask, s.owner, id, ni)
+	expected := s.encodeAttrs(mask, id, export, ni)
 
 	// Get the supplied attribute values.
 	suppliedData := supplied.AttrVals().Data()

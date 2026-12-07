@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -786,4 +787,54 @@ func (fs *blockingRenameVFS) RenameEdge(srcDirID vfs.InodeID, srcName string, ed
 		<-fs.release
 	}
 	return fs.TernVFS.RenameEdge(srcDirID, srcName, edge, dstDirID, dstName)
+}
+
+// With signed filehandles a RENAME between two exports is refused with
+// NFS4ERR_XDEV, and one inside an export is not. Unsigned handles name no
+// export, so then a RENAME may cross.
+func TestRenameBetweenExports(t *testing.T) {
+	for _, secret := range [][]byte{bytes.Repeat([]byte{1}, vfs.MinHandleSecretSize), nil} {
+		root := t.TempDir()
+		for _, dir := range []string{"a", "b"} {
+			if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(root, "a", "f"), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/a", "/b"}, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, addr, cleanup := startTestServerWithVFS(t, fs)
+		conn := dial(t, addr)
+		xid := uint32(1)
+		aFH, bFH := lookupFH(t, conn, &xid, "a"), lookupFH(t, conn, &xid, "b")
+		rename := func(from, to []byte, oldName, newName string) uint32 {
+			res := sendCompound(t, conn, xid, func(w *nfs4.COMPOUND4argsWriter) {
+				putfhOp(w, from)
+				w.AppendArgarray_Savefh()
+				putfhOp(w, to)
+				rw := w.AppendArgarray_Rename()
+				rw.Resume(rw.StartOldname().SetData([]byte(oldName)).Finish())
+				rw.Resume(rw.StartNewname().SetData([]byte(newName)).Finish())
+				w.Resume(rw.Finish())
+			})
+			xid++
+			return res.Status()
+		}
+		if status := rename(aFH, aFH, "f", "g"); status != nfs4.NFS4_OK {
+			t.Errorf("signed %v: RENAME inside an export: %s", secret != nil, nfs4.Nfsstat4Name(status))
+		}
+		want := uint32(nfs4.NFS4ERR_XDEV)
+		if secret == nil {
+			want = nfs4.NFS4_OK
+		}
+		if status := rename(aFH, bFH, "g", "g"); status != want {
+			t.Errorf("signed %v: RENAME between exports: %s, want %s", secret != nil, nfs4.Nfsstat4Name(status), nfs4.Nfsstat4Name(want))
+		}
+		conn.Close()
+		cleanup()
+	}
 }

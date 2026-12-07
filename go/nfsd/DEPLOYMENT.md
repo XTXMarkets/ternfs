@@ -320,6 +320,49 @@ identity-collision guard, not an authentication or permission boundary.
 Choose network access accordingly. The diagnostics API has no
 authentication either; see [Diagnostics](#diagnostics).
 
+### Filehandle secrets
+
+Without a `handle_secret` a filehandle is a bare inode ID. Inode IDs are
+easy to guess, so a client that makes up filehandles reaches every file in
+TernFS, exported or not. The exports then limit only clients that follow
+the protocol, such as a Linux mount.
+
+With a `handle_secret`, the server accepts only filehandles it gave out,
+each for the export the client reached the file through. What that does
+not cover:
+
+1. Any client that can connect can mount any export. The secret does not
+   identify clients.
+2. A filehandle stays valid after its file or directory is moved out of the
+   export by another TernFS client. From a directory moved out, the client
+   also reaches the directories it was moved under, up to the first one
+   above the exports.
+3. A client with direct network access to TernFS needs no filehandle at all.
+
+With a secret, a RENAME from one export into another gets
+`NFS4ERR_XDEV`, as between Linux NFS exports: the client's `rename` fails
+with `EXDEV`, and `mv` copies and deletes instead.
+
+Servers that clients move between, as in a
+[failover](#failover-with-the-staging-directory), need the same secret.
+Keep it where a replacement server can read it.
+
+Setting, changing or removing the secret invalidates every filehandle
+given out before it, the mounts' roots included: the server answers
+`NFS4ERR_BADHANDLE`, as it does to a forged handle. Expect to remount
+every client. This has not been measured with a Linux client. Removing an
+export revokes its handles, which get `NFS4ERR_STALE`, and leaves the
+other exports' handles valid; adding one changes nothing for the others.
+
+The secret is read once, at startup. A server that cannot read it, because
+its file is missing, exits without serving.
+
+`eggsfs_nfsd_ops_count` counts both answers to PUTFH. `NFS4ERR_BADHANDLE`
+is a handle the server could not have given out: forged, corrupt, or from
+before the secret changed. Outside a change of secret it means a client is
+making up handles, so alert on it. `NFS4ERR_STALE` is a handle revoked by
+removing an export.
+
 ### Samba
 
 A Samba share over nfsd is its own share on a kernel NFSv4.1 mount, with

@@ -67,13 +67,13 @@ func (s *Server) operationReplyBound(op nfs4.NfsArgop4) uint32 {
 	case nfs4.OP_OPEN:
 		return 56
 	case nfs4.OP_GETFH:
-		return 20 // Current native projection is an eight-byte handle.
+		return 12 + uint32(s.filehandleSize())
 	case nfs4.OP_GETATTR:
 		mask := parseBitmap(op.AsGETATTR4args().AttrRequest())
 		mask[0] &= supportedAttrs0
 		mask[1] &= supportedAttrs1
 		mask[2] &= supportedAttrs2
-		return uint32(28 + len(encodeAttrs(mask, s.owner, 0, vfs.NodeInfo{})))
+		return uint32(28 + len(s.encodeAttrs(mask, 0, 0, vfs.NodeInfo{})))
 	case nfs4.OP_READ:
 		count := min(op.AsREAD4args().Count(), uint32(maxReadWrite))
 		return 16 + (count+3)&^3

@@ -20,7 +20,7 @@ func TestAccessAboveExport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "projects/alpha/subdir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"})
+	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestSetattrTimesAboveExport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "projects/alpha"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"})
+	fs, err := vfs.NewExportedTernVFS(vfs.NewLocalTernVFS(root), []string{"/projects/alpha"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

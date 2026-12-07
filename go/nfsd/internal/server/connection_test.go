@@ -697,7 +697,7 @@ func TestConnectionTimeoutKeepsExecutingEffect(t *testing.T) {
 	ts := connectionSession(t, srv)
 	wire := admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Putrootfh()
-		admissionCreate(w, "once")
+		mkdirOp(w, "once")
 	}), ts, 0, 1, true)
 	server, client := net.Pipe()
 	defer client.Close()
