@@ -9,9 +9,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path"
 	"sort"
@@ -253,7 +253,7 @@ func dirSeekTest(log *log.Logger, registryAddress string, mountPoint string, num
 			}
 		}
 	}
-	r := wyhash.New(42)
+	r := rand.New(rand.NewPCG(42, 0))
 	verifyOffset := func(ix int, offset C.long) {
 		log.Debug("seeking dir at %v (%v out of %v)", offset, ix, len(dents))
 		whence := C.int(C.SEEK_SET)

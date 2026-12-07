@@ -13,11 +13,11 @@ import (
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/core/bufpool"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	terns3 "github.com/XTXMarkets/ternfs/go/s3"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -191,7 +191,7 @@ func (c *apiFsTestHarness) checkFileData(log *log.Logger, id msgs.InodeId, size 
 	defer c.readBufPool.Put(actualData)
 	expectedData := c.readBufPool.Get(int(size))
 	defer c.readBufPool.Put(expectedData)
-	wyhash.New(dataSeed).Read(expectedData.Bytes())
+	newChaCha8(dataSeed).Read(expectedData.Bytes())
 	checkFileData(id, 0, int(size), actualData.Bytes(), expectedData.Bytes())
 }
 
@@ -282,7 +282,7 @@ func (c *s3TestHarness) rename(log *log.Logger, isDirectory bool, targetFullPath
 
 func (c *s3TestHarness) createFile(log *log.Logger, owner string, spanSize uint32, name string, size uint64, dataSeed uint64) (string, msgs.TernTime) {
 	fullPath := path.Join(owner, name)
-	rand := wyhash.New(dataSeed)
+	rand := newChaCha8(dataSeed)
 	bodyBuf := c.bufPool.Get(int(size))
 	defer c.bufPool.Put(bodyBuf)
 	body := bodyBuf.Bytes()
@@ -302,7 +302,7 @@ func (c *s3TestHarness) checkFileData(log *log.Logger, filePath string, size uin
 	fullSize := int(size)
 	expectedData := c.bufPool.Get(fullSize)
 	defer c.bufPool.Put(expectedData)
-	rand := wyhash.New(dataSeed)
+	rand := newChaCha8(dataSeed)
 	rand.Read(expectedData.Bytes())
 	actualData := c.bufPool.Get(fullSize)
 	defer c.bufPool.Put(actualData)
@@ -452,7 +452,7 @@ func (c *posixFsTestHarness) createFile(
 
 	actualDataBuf := c.bufPool.Get(int(size))
 	defer c.bufPool.Put(actualDataBuf)
-	rand := wyhash.New(dataSeed)
+	rand := newChaCha8(dataSeed)
 	rand.Read(actualDataBuf.Bytes())
 	var f *os.File
 	if c.useTmpfileLink {
@@ -471,7 +471,7 @@ func (c *posixFsTestHarness) createFile(
 	l.LogStack(1, log.DEBUG, "posix create file %v (%v size, tmpfile=%v)", fileFullPath, size, c.useTmpfileLink)
 	if size > 0 {
 		// write in randomly sized chunks
-		chunks := int(rand.Uint32()%10) + 1
+		chunks := int(rand.Uint64()%10) + 1
 		offsets := make([]int, chunks+1)
 		offsets[0] = 0
 		for i := 1; i < chunks; i++ {
@@ -522,7 +522,7 @@ func (c *posixFsTestHarness) checkFileData(log *log.Logger, fullFilePath string,
 	fullSize := int(size)
 	expectedData := c.bufPool.Get(fullSize)
 	defer c.bufPool.Put(expectedData)
-	rand := wyhash.New(dataSeed)
+	rand := newChaCha8(dataSeed)
 	rand.Read(expectedData.Bytes())
 	actualData := c.bufPool.Get(fullSize)
 	defer c.bufPool.Put(actualData)
@@ -721,7 +721,7 @@ func (state *fsTestState[Id]) incrementFiles(log *log.Logger, opts *fsTestOpts) 
 	}
 }
 
-func (state *fsTestState[Id]) calcFileSize(log *log.Logger, opts *fsTestOpts, rand *wyhash.Rand) (size uint64) {
+func (state *fsTestState[Id]) calcFileSize(log *log.Logger, opts *fsTestOpts, rand *rand.Rand) (size uint64) {
 	p := rand.Float64()
 	if p < opts.emptyFileProb || opts.maxFileSize == 0 {
 		size = 0
@@ -735,7 +735,7 @@ func (state *fsTestState[Id]) calcFileSize(log *log.Logger, opts *fsTestOpts, ra
 	return size
 }
 
-func (state *fsTestState[Id]) makeFile(log *log.Logger, harness fsTestHarness[Id], opts *fsTestOpts, rand *wyhash.Rand, dirPath []int, name int) {
+func (state *fsTestState[Id]) makeFile(log *log.Logger, harness fsTestHarness[Id], opts *fsTestOpts, rand *rand.Rand, dirPath []int, name int) {
 	state.incrementFiles(log, opts)
 	dir := state.dir(dirPath)
 	_, dirExists := dir.children.directories[name]
@@ -761,7 +761,7 @@ func (state *fsTestState[Id]) makeFile(log *log.Logger, harness fsTestHarness[Id
 	}
 }
 
-func (state *fsTestState[Id]) makeFileFromTemp(log *log.Logger, harness fsTestHarness[Id], opts *fsTestOpts, rand *wyhash.Rand, dirPath []int, name int, tmpDirPath []int) {
+func (state *fsTestState[Id]) makeFileFromTemp(log *log.Logger, harness fsTestHarness[Id], opts *fsTestOpts, rand *rand.Rand, dirPath []int, name int, tmpDirPath []int) {
 	state.incrementFiles(log, opts)
 	dir := state.dir(dirPath)
 	_, dirExists := dir.children.directories[name]
@@ -878,7 +878,7 @@ func corruptFiles(
 	registryAddress string,
 	c *client.Client,
 	opts *fsTestOpts,
-	rand *wyhash.Rand,
+	rand *rand.Rand,
 ) uint64 {
 	blockServicesToDataDirs := make(map[msgs.BlockServiceId]string)
 	{
@@ -996,7 +996,7 @@ func fsTestInternal[Id comparable](
 	}
 	t0 := time.Now()
 	branching := int(math.Log(float64(opts.numDirs)) / math.Log(float64(opts.depth)))
-	rand := wyhash.New(42)
+	rand := rand.New(rand.NewPCG(42, 0))
 	// Create directories by first creating the first n-1 levels according to branching above
 	allDirs := [][]int{
 		{}, // root

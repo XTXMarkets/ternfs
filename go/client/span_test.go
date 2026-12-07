@@ -12,10 +12,10 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	"github.com/XTXMarkets/ternfs/go/core/parity"
 	"github.com/XTXMarkets/ternfs/go/core/rs"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
 	"math/bits"
+	"math/rand/v2"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -374,7 +374,7 @@ func TestReadMirroredBoundaries(t *testing.T) {
 
 type flakyPageCache struct {
 	mu sync.Mutex // protects the random generator, not the cache reads
-	r  wyhash.Rand
+	r  *rand.Rand
 	c  PageCache
 }
 
@@ -413,9 +413,11 @@ func runRsReadTest(
 		handleRecover(errorsChan, recover(), fmt.Sprintf("test runner for parity=%v stripes=%v length=%v lastReadFrom=%v lastReadTo=%v lastBad=%s", parity, stripes, length, lastReadFrom, lastReadTo, printBlockBitmap(parity.Blocks(), lastBad)))
 	}()
 	seed := uint64(length) | uint64(stripes)<<32 | uint64(parity)<<(32+8)
-	r := wyhash.New(seed)
+	r := rand.New(rand.NewPCG(seed, 0))
 	contents := make([]byte, length)
-	r.Read(contents)
+	var dataSeed [32]byte
+	binary.LittleEndian.PutUint64(dataSeed[:], seed)
+	rand.NewChaCha8(dataSeed).Read(contents)
 	span, fetch := setupSpan(errorsChan, parity, stripes, r.Uint64()%(100<<30), contents)
 	var pageCache PageCache
 	switch pageCacheMode {
@@ -423,7 +425,7 @@ func runRsReadTest(
 	case PAGE_CACHE_ALWAYS_SUCCEEDS:
 		pageCache = fetch
 	case PAGE_CACHE_SOMETIMES_SUCCEEDS:
-		pageCache = &flakyPageCache{r: *wyhash.New(seed), c: fetch}
+		pageCache = &flakyPageCache{r: rand.New(rand.NewPCG(seed, 0)), c: fetch}
 	}
 	check := func(from uint32, to uint32) {
 		fetch.read = 0
@@ -500,9 +502,12 @@ func runRsSpanTest(
 	defer func() {
 		handleRecover(errorsChan, recover(), fmt.Sprintf("test runner for parity=%v stripes=%v length=%v lastBad=%s", parity, stripes, length, printBlockBitmap(parity.Blocks(), lastBad)))
 	}()
-	r := wyhash.New(uint64(length) | uint64(stripes)<<32 | uint64(parity)<<32 + 8)
+	seed := uint64(length) | uint64(stripes)<<32 | uint64(parity)<<32 + 8
+	r := rand.New(rand.NewPCG(seed, 0))
 	contents := make([]byte, length)
-	r.Read(contents)
+	var dataSeed [32]byte
+	binary.LittleEndian.PutUint64(dataSeed[:], seed)
+	rand.NewChaCha8(dataSeed).Read(contents)
 	span, fetch := setupSpan(errorsChan, parity, stripes, 0, contents)
 	for range iterations {
 		{
@@ -543,7 +548,7 @@ func runRsTests(
 		100 << 20,  // max span size
 	}
 	{ // some random sizes..
-		r := wyhash.New(0)
+		r := rand.New(rand.NewPCG(0, 0))
 		for range 10 {
 			lengths = append(lengths, int(r.Uint32()%(10<<20)))
 		}

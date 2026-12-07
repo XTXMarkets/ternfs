@@ -15,10 +15,10 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/managedprocess"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
 	"io/ioutil"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -639,7 +639,7 @@ func (r *RunTests) run(
 		"seek to extend",
 		"",
 		func(counters *client.ClientCounters) {
-			rand := wyhash.New(42)
+			rand := newChaCha8(42)
 			for i := 0; i < 100; i++ {
 				fn := path.Join(r.mountPoint, fmt.Sprintf("test%v", i))
 				f, err := os.OpenFile(fn, os.O_CREATE|os.O_WRONLY, 0644)
@@ -657,11 +657,11 @@ func (r *RunTests) run(
 					// testing multiple spans is probably not worth it, the code
 					// is identical
 					sz := int64(rand.Uint64()%10000 + 1) // ]0, 10000]
-					if rand.Uint32()%2 == 0 {            // hole
+					if uint32(rand.Uint64())%2 == 0 {    // hole
 						var whence int
 						var seekOffset int64
 						expectedOffset := offset + sz
-						switch rand.Uint32() % 3 {
+						switch uint32(rand.Uint64()) % 3 {
 						case 0:
 							whence = io.SeekStart
 							seekOffset = expectedOffset
@@ -760,7 +760,7 @@ func (r *RunTests) run(
 		"ftruncate",
 		"",
 		func(counters *client.ClientCounters) {
-			rand := wyhash.New(42)
+			rand := newChaCha8(42)
 			for i := 0; i < 100; i++ {
 				fn := path.Join(r.mountPoint, fmt.Sprintf("test%v", i))
 				f, err := os.OpenFile(fn, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -780,7 +780,7 @@ func (r *RunTests) run(
 				var expectedErr bool
 				var bytesAdded int64
 				var expectedSize int64
-				switch rand.Uint32() % 3 {
+				switch uint32(rand.Uint64()) % 3 {
 				case 0:
 					bytesAdded = 0
 					expectedErr = false
@@ -1060,7 +1060,6 @@ func killBlockServices(
 	killDuration := time.Second * 10
 	gracePeriod := time.Second * 10
 	log.Info("will kill block service for %v", killDuration)
-	rand := wyhash.New(uint64(time.Now().UnixNano()))
 	go func() {
 		defer func() { lrecover.HandleRecoverChan(log, terminateChan, recover()) }()
 		lc := net.ListenConfig{
@@ -1081,7 +1080,7 @@ func killBlockServices(
 			pause.Lock()
 			var victim blockServiceVictim
 			{
-				ix := int(rand.Uint64()) % len(bsProcs)
+				ix := rand.IntN(len(bsProcs))
 				j := 0
 				var procId managedprocess.ManagedProcessId
 				for procId = range bsProcs {
