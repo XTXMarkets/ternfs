@@ -35,8 +35,8 @@ type ExportedTernVFS struct {
 	// entries in it that lead to an export: each name and the inode it
 	// named at startup.
 	above map[InodeID]map[string]InodeID
-	// roots holds the root directory of each export.
-	roots map[InodeID]struct{}
+	// roots maps the root directory of each export to the export's path.
+	roots map[InodeID]string
 	// secret keys the MAC in every filehandle; nil leaves them unsigned.
 	secret []byte
 }
@@ -80,7 +80,7 @@ func NewExportedTernVFS(fs TernVFS, exports []string, handleSecret []byte) (*Exp
 		return nil, fmt.Errorf("handle secret of %d bytes, shorter than %d", len(handleSecret), MinHandleSecretSize)
 	}
 	above := make(map[InodeID]map[string]InodeID)
-	roots := make(map[InodeID]struct{})
+	roots := make(map[InodeID]string)
 	for _, e := range exports {
 		dirPath, dirID := "/", fs.RootID()
 		var names []string
@@ -108,7 +108,7 @@ func NewExportedTernVFS(fs TernVFS, exports []string, handleSecret []byte) (*Exp
 				return nil, fmt.Errorf("export %s: %s is not a directory", e, dirPath)
 			}
 		}
-		roots[dirID] = struct{}{}
+		roots[dirID] = e
 	}
 	return &ExportedTernVFS{TernVFS: fs, above: above, roots: roots, secret: handleSecret}, nil
 }
