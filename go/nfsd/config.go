@@ -17,6 +17,7 @@ import (
 
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/server"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
 // usage is nfsd's command line: every setting is in the config file.
@@ -32,6 +33,10 @@ type config struct {
 	Root string `json:"root"`
 	// Registry is the address of the TernFS registry to export.
 	Registry string `json:"registry"`
+	// Exports are the directories clients may reach; at least one is
+	// required, and "/" exports the whole filesystem. The directories
+	// above an export list only the way down to it.
+	Exports []export `json:"exports"`
 	// Staging is the staging directory: writes, sessions and client
 	// records. Required.
 	Staging string `json:"staging"`
@@ -74,6 +79,12 @@ type config struct {
 	Xmon string `json:"xmon"`
 	// XmonAppType picks the xmon rota and schedule.
 	XmonAppType string `json:"xmon_app_type"`
+}
+
+// export is one directory clients may reach.
+type export struct {
+	// Path is the directory's absolute path in the served filesystem.
+	Path string `json:"path"`
 }
 
 // duration is a time.Duration written in JSON as a Go duration string,
@@ -130,6 +141,15 @@ func parseConfig(fs *flag.FlagSet, args []string) (config, error) {
 	return cfg, cfg.validate(*path)
 }
 
+// exportPaths returns the paths of the exports, in order.
+func (c *config) exportPaths() []string {
+	paths := make([]string, len(c.Exports))
+	for i, e := range c.Exports {
+		paths[i] = e.Path
+	}
+	return paths
+}
+
 // load sets the settings the JSON file at path names. An unknown key is an
 // error.
 func (c *config) load(path string) error {
@@ -169,6 +189,12 @@ func (c *config) validate(path string) error {
 		return errorf("owner_group must not be empty")
 	case c.InfluxOrigin != "" && c.Filesystem == "":
 		return errorf("filesystem is required with influx_db_origin")
+	}
+	if len(c.Exports) == 0 {
+		return errorf(`exports is required; [{"path": "/"}] exports the whole filesystem`)
+	}
+	if err := vfs.CheckExports(c.exportPaths()); err != nil {
+		return errorf("exports: %v", err)
 	}
 	switch log.XmonAppType(c.XmonAppType) {
 	case log.XMON_NEVER, log.XMON_DAYTIME, log.XMON_CRITICAL:

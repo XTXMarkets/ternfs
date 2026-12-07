@@ -504,12 +504,20 @@ see [snapshot consistency](inspect/README.md#snapshot-consistency).
 
 ## Backend boundary
 
-[TernVFS](internal/vfs/vfs.go) separates the protocol from the backend.
-[RemoteTernVFS](internal/vfs/remote_tern_vfs.go) sends native TernFS
-requests through the Go client, which can retransmit them over UDP. The
-[local backend](internal/vfs/local_tern_vfs.go) maps the same interface to
-a local directory for protocol tests. Its operations are not retransmitted,
-so its rejections establish that nothing applied.
+* [TernVFS](internal/vfs/vfs.go) separates the protocol from the backend.
+* [RemoteTernVFS](internal/vfs/remote_tern_vfs.go) sends native TernFS
+  requests through the Go client, which can retransmit them over UDP.
+* The [local backend](internal/vfs/local_tern_vfs.go) maps the same
+  interface to a local directory for protocol tests. Its operations are not
+  retransmitted, so its rejections establish that nothing applied.
+* [ExportedTernVFS](internal/vfs/exported_tern_vfs.go) wraps the backend
+  with the config's `exports`. It hides the names in the directories above
+  an export that do not lead to one, and refuses every change to those
+  directories with `NFS4ERR_ROFS` before the backend sees it, so a refused
+  OPEN constructs no transient. Each entry on the way down is pinned to the
+  inode it named at startup, so a replacement directory is hidden rather
+  than shown unfiltered. Inside an export it passes every call through.
+  `[{"path": "/"}]` exports the whole filesystem.
 
 Beyond the usual namespace and data calls, the interface has what the
 copy-on-write design needs: constructing a transient file, linking it at a
