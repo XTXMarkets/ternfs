@@ -84,6 +84,7 @@ type RunTests struct {
 	registryPort            uint16
 	mountPoint              string
 	withNfsMount            func(string, func(string, func(time.Duration)))
+	nfsFunctionalDir        string
 	terncliExe              string
 	kmod                    bool
 	short                   bool
@@ -391,6 +392,11 @@ func (r *RunTests) run(
 		)
 		r.test(log, "nfs lease recovery", "", func(counters *client.ClientCounters) {
 			r.withNfsMount("lease-recovery", nfsLeaseRecoveryTest)
+		})
+		r.test(log, "nfs functional", "", func(counters *client.ClientCounters) {
+			r.withNfsMount("functional", func(mountPoint string, _ func(time.Duration)) {
+				nfsFunctionalTest(r.nfsFunctionalDir, mountPoint)
+			})
 		})
 	}
 
@@ -1217,6 +1223,7 @@ func main() {
 	closeTrackerObject := flag.String("close-tracker-object", "", "Compiled BPF object to track explicitly closed files")
 	nfs := flag.Bool("nfs", false, "Also start an nfsd NFSv4 server and run the suite against an NFS kernel mount. Requires root and a kernel NFS client (mount -t nfs4).")
 	nfsPort := flag.Uint("nfs-port", 2049, "TCP port for the nfsd server when -nfs is set.")
+	nfsFunctionalDir := flag.String("nfs-functional-dir", "", "nfsd functional scripts for the nfs functional test. If not provided, go/nfsd/test/functional in -repo-dir.")
 	flag.Var(&overrides, "cfg", "Config overrides")
 	flag.Parse()
 	noRunawayArgs()
@@ -1291,6 +1298,9 @@ func main() {
 			panic("no caller information")
 		}
 		*repoDir = path.Dir(path.Dir(path.Dir(filename)))
+	}
+	if *nfsFunctionalDir == "" {
+		*nfsFunctionalDir = path.Join(*repoDir, "go", "nfsd", "test", "functional")
 	}
 
 	logFile := path.Join(*dataDir, "test-log")
@@ -1717,6 +1727,7 @@ func main() {
 			registryPort:            registryPort,
 			mountPoint:              mountPoint,
 			withNfsMount:            withNfsMount,
+			nfsFunctionalDir:        *nfsFunctionalDir,
 			terncliExe:              goExes.CliExe,
 			kmod:                    *kmod,
 			short:                   *short,
