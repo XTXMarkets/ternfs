@@ -5,6 +5,8 @@
 package server
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -16,6 +18,7 @@ import (
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/staging"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/testutil"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 	"sync"
 )
@@ -786,4 +789,163 @@ func (fs *blockingRenameVFS) RenameEdge(srcDirID vfs.InodeID, srcName string, ed
 		<-fs.release
 	}
 	return fs.TernVFS.RenameEdge(srcDirID, srcName, edge, dstDirID, dstName)
+}
+
+// getattrSize returns the status of a GETATTR of fh's size, and the size.
+func getattrSize(t *testing.T, conn net.Conn, xid *uint32, fh []byte) (uint32, uint64) {
+	t.Helper()
+	res := sendCompound(t, conn, *xid, func(w *nfs4.COMPOUND4argsWriter) {
+		putfhOp(w, fh)
+		gw := w.AppendArgarray_Getattr()
+		bw := gw.StartAttrRequest()
+		bw.AppendData(1 << nfs4.FATTR4_SIZE)
+		gw.Resume(bw.Finish())
+		w.Resume(gw.Finish())
+	})
+	*xid++
+	if res.Status() != nfs4.NFS4_OK {
+		return res.Status(), 0
+	}
+	iter := expectOK(t, res)
+	nextOp(t, &iter)
+	data := getAttrData(t, nextOp(t, &iter).Value().AsGETATTR4resEntry().Value().AsGETATTR4resok())
+	return nfs4.NFS4_OK, binary.BigEndian.Uint64(data)
+}
+
+// A LOOKUP by the writer's client during its CLOSE's upload returns the
+// staging inode the CLOSE is linking, without waiting for the upload. That
+// handle's attributes and data are the closed file's, during the upload and
+// after it, when LOOKUP returns the same handle.
+func TestLookupDuringUploadReturnsStagingInode(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	looked := make(chan []byte, 1)
+	go func() { looked <- lookupFH(t, conn, xid, "doc") }()
+	handle := testutil.AwaitValue(t, looked, "LOOKUP during the upload")
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	if status, size := getattrSize(t, conn, xid, handle); status != nfs4.NFS4_OK || size != 5 {
+		t.Fatalf("GETATTR during the upload %s size %d, want the closed size 5", nfs4.Nfsstat4Name(status), size)
+	}
+	if status, data := readStateid(t, conn, xid, handle, [16]byte{}); status != nfs4.NFS4_OK || data != "saved" {
+		t.Fatalf("READ during the upload %s %q, want the closed data", nfs4.Nfsstat4Name(status), data)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, handle) {
+		t.Fatalf("LOOKUP after the upload returned %x, want %x", got, handle)
+	}
+	if status, size := getattrSize(t, conn, xid, handle); status != nfs4.NFS4_OK || size != 5 {
+		t.Fatalf("GETATTR after the upload %s size %d", nfs4.Nfsstat4Name(status), size)
+	}
+}
+
+// Another client's LOOKUP during the upload returns the inode the name
+// holds. A guard: a version is visible to other clients once it is linked.
+func TestLookupDuringOtherClientsUploadReturnsLinkedInode(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid, _ := f.otherClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, fh) {
+		t.Fatalf("other client's LOOKUP during the upload returned %x, want %x", got, fh)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+}
+
+// A first attempt that fails leaves the name to the inode it held. The
+// staging inode's handle taken during the upload is then STALE, and a later
+// save of the name publishes and resolves as any other.
+func TestLookupAfterFailedUpload(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, rejectLink)
+	handle := lookupFH(t, conn, xid, "doc")
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4ERR_IO {
+		t.Fatalf("CLOSE %s, want IO", nfs4.Nfsstat4Name(got))
+	}
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, fh) {
+		t.Fatalf("LOOKUP after the failure returned %x, want the old inode %x", got, fh)
+	}
+	if status, _ := getattrSize(t, conn, xid, handle); status != nfs4.NFS4ERR_STALE {
+		t.Fatalf("GETATTR of the unlinked staging inode %s, want STALE", nfs4.Nfsstat4Name(status))
+	}
+	sid, fh, stagingID = f.writer(t, "doc", "second")
+	mustCloseStatus(t, f, fh, sid, nfs4.NFS4_OK, "later save")
+	if published := mustPublished(t, f.fs.TernVFS, "doc", "second"); published != stagingID {
+		t.Fatalf("later save published %v, want its staging inode %v", published, stagingID)
+	}
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP after the later save returned %x", got)
+	}
+}
+
+// A first attempt that the backend does not answer resolves the name to
+// the staging inode while it runs and to the old inode once it has
+// delayed. The retried CLOSE publishes through a fresh transient, which
+// LOOKUP then returns.
+func TestLookupDuringDelayedUpload(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, func(func() error) error { return msgs.TIMEOUT })
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", got, stagingID)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4ERR_DELAY {
+		t.Fatalf("CLOSE %s, want DELAY", nfs4.Nfsstat4Name(got))
+	}
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, fh) {
+		t.Fatalf("LOOKUP after the delay returned %x, want the old inode %x", got, fh)
+	}
+	mustCloseStatus(t, f, fh, sid, nfs4.NFS4_OK, "retry")
+	published := mustPublished(t, f.fs.TernVFS, "doc", "saved")
+	if published == stagingID {
+		t.Fatal("the retry published the scrapped staging inode")
+	}
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(published)) {
+		t.Fatalf("LOOKUP after the retry returned %x, want the published %v", got, published)
+	}
+}
+
+// A replacement whose base cannot be read fails before its link: the name
+// resolves to the old inode afterwards. The retried CLOSE is a first
+// attempt again, and a LOOKUP during its upload returns its staging inode.
+func TestLookupAfterHydrationFailure(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, _ := f.writer(t, "doc", "0123456789")
+	closeFile(t, f.conn, f.xid, fh, sid)
+	sid, fh = openWriteFile(t, f.conn, f.xid, f.clientID, "doc")
+	stagingID := stagingIDForTest(t, f.store, sid)
+	f.fs.set(func() { f.fs.readTimeouts = 1 << 20 })
+	writeFileAt(t, f.conn, f.xid, fh, sid, 0, []byte("AB"))
+	mustCloseStatus(t, f, fh, sid, nfs4.NFS4ERR_DELAY, "unanswered hydration")
+	f.fs.set(func() { f.fs.readTimeouts = 0 })
+	conn, xid := f.sameClient(t)
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, fh) {
+		t.Fatalf("LOOKUP after the hydration failure returned %x, want the old inode %x", got, fh)
+	}
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	if got := lookupFH(t, conn, xid, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the retried upload returned %x, want the staging inode %v", got, stagingID)
+	}
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("retried CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	mustPublished(t, f.fs.TernVFS, "doc", "AB23456789")
 }

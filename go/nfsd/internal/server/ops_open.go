@@ -730,29 +730,24 @@ func (s *Server) publishStaging(stagingID vfs.InodeID, meta staging.Meta, sf sta
 	// request may hide: it stands only if the candidate did not link.
 	var linkErr error
 	if c.ID == 0 {
-		if err := s.hydrateForPublication(sf); err != nil {
+		var err error
+		c, linkErr, err = s.linkFirstCandidate(stagingID, meta, sf)
+		if err != nil {
 			return 0, 0, err
 		}
-		// Set before the submission, so that a checkpoint during the upload
-		// records it beside the newer data version.
-		c = staging.Candidate{ID: stagingID, Cookie: meta.TernCookie, Version: sf.DataVersion()}
-		if err := sf.SetCandidate(c, false); err != nil {
-			return 0, 0, err
-		}
-		err := s.linkCandidate(c, meta, sf)
 		switch {
-		case err == nil && sf.DataVersion() == c.Version:
+		case linkErr == nil && sf.DataVersion() == c.Version:
 			return c.ID, c.Version, nil
-		case err == nil:
+		case linkErr == nil:
 			// A WRITE, which takes no file lock, landed during the upload.
 			return s.publishFresh(meta, sf)
-		case publicationDelayed(err):
+		case publicationDelayed(linkErr):
 			if err := sf.SetCandidate(c, true); err != nil {
 				s.log.Warn("close: save publication candidate", "inode", stagingID, "err", err)
 			}
-			return 0, 0, err
-		case !os.IsNotExist(err):
-			linkErr = err
+			return 0, 0, linkErr
+		case os.IsNotExist(linkErr):
+			linkErr = nil
 		}
 	}
 	linked, err := s.resolveCandidate(c)
@@ -766,6 +761,28 @@ func (s *Server) publishStaging(stagingID vfs.InodeID, meta staging.Meta, sf sta
 		return 0, 0, resolvedError{linkErr}
 	}
 	return s.publishFresh(meta, sf)
+}
+
+// linkFirstCandidate submits a staging's own inode, the transient made at
+// OPEN, as its first candidate. Until it returns, the publications table
+// holds that inode at the name for the staging's client. err is a hydration
+// or checkpoint error, before any submission; linkErr is what the link
+// returned.
+func (s *Server) linkFirstCandidate(stagingID vfs.InodeID, meta staging.Meta, sf staging.File) (c staging.Candidate, linkErr, err error) {
+	if meta.ClientID != 0 {
+		target := mutationTarget{dirID: meta.DirID, name: meta.FileName}
+		defer s.publications.begin(target, meta.ClientID, stagingID)()
+	}
+	if err := s.hydrateForPublication(sf); err != nil {
+		return staging.Candidate{}, nil, err
+	}
+	// Set before the submission, so that a checkpoint during the upload
+	// records it beside the newer data version.
+	c = staging.Candidate{ID: stagingID, Cookie: meta.TernCookie, Version: sf.DataVersion()}
+	if err := sf.SetCandidate(c, false); err != nil {
+		return staging.Candidate{}, nil, err
+	}
+	return c, s.linkCandidate(c, meta, sf), nil
 }
 
 // resolvedError is a failure whose candidate cannot link: no fence needed.
@@ -1011,6 +1028,13 @@ func (s *Server) openRetry(args nfs4.OPEN4args, st *compoundState, w *nfs4.COMPO
 			// no name. A write publishes at the file's name, which TernFS
 			// cannot derive from the inode.
 			fileID := st.currentID
+			// A handle that is a linked staging inode may be one a CLOSE is
+			// publishing. Wait for that CLOSE: the open is then of a published
+			// inode.
+			if meta, ok := s.stagingStore.GetMeta(fileID); ok && !meta.Unlinked {
+				_, _, unlock := s.lockStagingTarget(fileID)
+				unlock()
+			}
 			if status := requireRegularFile(fileID); status != nfs4.NFS4_OK {
 				if fileID.Type() == vfs.InodeTypeSymlink {
 					status = nfs4.NFS4ERR_SYMLINK
@@ -1024,7 +1048,7 @@ func (s *Server) openRetry(args nfs4.OPEN4args, st *compoundState, w *nfs4.COMPO
 			}
 			if access&nfs4.OPEN4_SHARE_ACCESS_WRITE == 0 {
 				if _, err := s.fs.Stat(fileID); err != nil {
-					return fail(s.errToNFS(err))
+					return fail(s.handleErrToNFS(err))
 				}
 				targetID, publishedID = s.clientView(clientID, fileID), fileID
 				break

@@ -3000,6 +3000,69 @@ func TestRestartWriteDuringAppliedUploadIsPublished(t *testing.T) {
 	}
 }
 
+// A kill during the first upload, after the writer's client looked the
+// name up and got the staging inode. After the restart that handle's
+// attributes come from the recovered staging, and an OPEN of it answers
+// STALE, since the inode was never linked. The retransmitted CLOSE
+// publishes, and LOOKUP returns what it published.
+func TestRestartDuringUploadOfLookedUpStagingInode(t *testing.T) {
+	f, pf := newPublishReplayFixture(t)
+	state, fh := openCreateFile(t, f.conn, &f.xid, f.wire, "doc")
+	writeFileAt(t, f.conn, &f.xid, fh, state, 0, []byte("saved"))
+	stagingID := stagingIDForTest(t, f.store, state)
+	conn := dial(t, f.addr)
+	defer conn.Close()
+	xid := uint32(9000)
+	if id := setupClient(t, conn, &xid); id != f.wire {
+		t.Fatalf("second connection is client %d, want %d", id, f.wire)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer testutil.CloseSignal(release)
+	pf.onLink(func(n int, _ vfs.InodeID, _ vfs.Cookie, link func() error) error {
+		if n > 1 {
+			return link()
+		}
+		close(entered)
+		<-release
+		return msgs.TIMEOUT
+	})
+	closed := make(chan uint32, 1)
+	go func() { closed <- f.closeStatus(fh, state) }()
+	testutil.AwaitSignal(t, entered, "the CLOSE's upload")
+	handle := lookupFH(t, conn, &xid, "doc")
+	if !bytes.Equal(handle, vfs.InodeIDToFH(stagingID)) {
+		t.Fatalf("LOOKUP during the upload returned %x, want the staging inode %v", handle, stagingID)
+	}
+	kept := f.stagingFiles(stagingID)
+	testutil.CloseSignal(release)
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4ERR_DELAY {
+		t.Fatalf("CLOSE %s, want DELAY", nfs4.Nfsstat4Name(got))
+	}
+	pf.onLink(nil)
+	f.restartKeeping(kept, false)
+	if status, size := getattrSize(t, f.conn, &f.xid, handle); status != nfs4.NFS4_OK || size != 5 {
+		t.Fatalf("GETATTR of the staging inode after the restart %s size %d, want the recovered staging's 5", nfs4.Nfsstat4Name(status), size)
+	}
+	for _, access := range []uint32{nfs4.OPEN4_SHARE_ACCESS_READ, nfs4.OPEN4_SHARE_ACCESS_BOTH} {
+		if status, _, _ := openByHandle(t, f.conn, &f.xid, f.wire, "test-owner-doc", handle, access); status != nfs4.NFS4ERR_STALE {
+			t.Fatalf("OPEN (access %d) of the unlinked staging inode %s, want STALE", access, nfs4.Nfsstat4Name(status))
+		}
+	}
+	if got := f.closeStatus(fh, state); got != nfs4.NFS4_OK {
+		t.Fatalf("retransmitted CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	published, err := f.srv.fs.Lookup(f.srv.fs.RootID(), "doc")
+	if err != nil || published == stagingID {
+		t.Fatalf("doc is %v (%v), want a fresh transient", published, err)
+	}
+	if got := lookupFH(t, f.conn, &f.xid, "doc"); !bytes.Equal(got, vfs.InodeIDToFH(published)) {
+		t.Fatalf("LOOKUP after the CLOSE returned %x, want the published %v", got, published)
+	}
+	if data, _ := readRoot(t, f.root, "doc"); data != "saved" {
+		t.Fatalf("doc holds %q", data)
+	}
+}
+
 // Times set with the zero stateid in the restart window, before the
 // recovered writer's CLOSE comes back, reach its staging and so its
 // publication; while that CLOSE runs, they wait for it and then reach the
