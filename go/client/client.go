@@ -250,6 +250,7 @@ type clientMetadata struct {
 	client *Client
 	sock   metadataSocket
 
+	whichAddr                    int                                  // alternates between the two addresses
 	requestsById                 map[uint64]*metadataProcessorRequest // attempts awaiting a response or retry timeout
 	requestsByTimeout            metadataRequestsPQ                   // attempts by timeout (earlier first)
 	earlyRequests                map[uint64]rawMetadataResponse       // requests we've received a response for, but that we haven't seen that we've sent yet. should be uncommon.
@@ -261,8 +262,6 @@ type clientMetadata struct {
 	rawResponses          chan rawMetadataResponse       // channel going from the socket drainer to the response processor
 	responsesBufs         chan *[]byte                   // channel to store a cache of buffers to read into
 }
-
-var whichMetadatataAddr int
 
 func (cm *clientMetadata) init(log *log.Logger, client *Client) error {
 	log.Debug("initiating clientMetadata")
@@ -349,11 +348,11 @@ func (cm *clientMetadata) processRequests(log *log.Logger) {
 			// Reject this request without stopping the shared sender.
 			continue
 		}
-		addr := &addrs[whichMetadatataAddr%2]
+		addr := &addrs[cm.whichAddr%2]
 		if addr.Port == 0 {
-			addr = &addrs[(whichMetadatataAddr+1)%2]
+			addr = &addrs[(cm.whichAddr+1)%2]
 		}
-		whichMetadatataAddr++
+		cm.whichAddr++
 		written, err := 0, errMetadataAddressUnknown
 		if addr.Port != 0 {
 			written, err = cm.sock.WriteToUDP(buf.Bytes(), addr)
@@ -982,7 +981,7 @@ type Client struct {
 	shardRawAddrs        [256][2]uint64
 	shardReplicas        atomic.Value // map[msgs.ShardReplicaId]msgs.AddrsInfo
 	cdcRawAddr           [2]uint64
-	clientMetadata       clientMetadata
+	metadataSockets      []*clientMetadata
 	counters             *ClientCounters
 	writeBlockProcessors blocksProcessors
 	fetchBlockProcessors blocksProcessors
@@ -1173,6 +1172,42 @@ func (c *Client) SetBlockTimeouts(t *timing.ReqTimeouts) {
 	c.blockTimeout = t
 }
 
+// Set how many sockets shard and CDC requests are sent through. A client
+// starts with one. Each extra socket costs three mostly idle goroutines, and
+// is only used when the others have requests waiting to be sent.
+// This is only safe to use during initialization.
+func (c *Client) SetMetadataSocketCount(log *log.Logger, count int) error {
+	if count < 1 {
+		return fmt.Errorf("metadata socket count (%v) < 1", count)
+	}
+	for len(c.metadataSockets) > count {
+		last := len(c.metadataSockets) - 1
+		c.metadataSockets[last].close()
+		c.metadataSockets[last] = nil
+		c.metadataSockets = c.metadataSockets[:last]
+	}
+	for len(c.metadataSockets) < count {
+		cm := &clientMetadata{}
+		if err := cm.init(log, c); err != nil {
+			return err
+		}
+		c.metadataSockets = append(c.metadataSockets, cm)
+	}
+	return nil
+}
+
+// A request goes to the socket with the fewest requests waiting to be sent,
+// so that a lightly loaded client mostly uses the first socket.
+func (c *Client) pickMetadataSocket() *clientMetadata {
+	best := c.metadataSockets[0]
+	for _, cm := range c.metadataSockets[1:] {
+		if len(cm.incoming) < len(best.incoming) {
+			best = cm
+		}
+	}
+	return best
+}
+
 func (c *Client) IncreaseNumRegistryHandlersTo(numHandlers uint) {
 	c.registryConn.IncreaseNumHandlersTo(numHandlers)
 }
@@ -1205,7 +1240,7 @@ func NewClientDirectNoAddrs(
 	c.shardTimeout = &DefaultShardTimeout
 	c.cdcTimeout = &DefaultCDCTimeout
 	c.blockTimeout = &DefaultBlockTimeout
-	if err := c.clientMetadata.init(log, c); err != nil {
+	if err := c.SetMetadataSocketCount(log, 1); err != nil {
 		return nil, err
 	}
 	// Ideally, for write/fetch we'd want to have one socket
@@ -1322,7 +1357,9 @@ func (c *Client) Close() {
 	if c.addrsRefreshClose != nil {
 		c.addrsRefreshClose <- struct{}{}
 	}
-	c.clientMetadata.close()
+	for _, cm := range c.metadataSockets {
+		cm.close()
+	}
 	c.writeBlockProcessors.close()
 	c.fetchBlockProcessors.close()
 	c.eraseBlockProcessors.close()
