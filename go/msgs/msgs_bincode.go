@@ -511,6 +511,8 @@ func (k ShardMessageKind) String() string {
 		return "ADD_INLINE_SPAN"
 	case 17:
 		return "SET_TIME"
+	case 24:
+		return "SET_DEADLINE"
 	case 115:
 		return "FULL_READ_DIR"
 	case 123:
@@ -598,6 +600,7 @@ const (
 	SAME_DIRECTORY_RENAME            ShardMessageKind = 0xC
 	ADD_INLINE_SPAN                  ShardMessageKind = 0x10
 	SET_TIME                         ShardMessageKind = 0x11
+	SET_DEADLINE                     ShardMessageKind = 0x18
 	FULL_READ_DIR                    ShardMessageKind = 0x73
 	MOVE_SPAN                        ShardMessageKind = 0x7B
 	REMOVE_NON_OWNED_EDGE            ShardMessageKind = 0x74
@@ -648,6 +651,7 @@ var AllShardMessageKind = [...]ShardMessageKind{
 	SAME_DIRECTORY_RENAME,
 	ADD_INLINE_SPAN,
 	SET_TIME,
+	SET_DEADLINE,
 	FULL_READ_DIR,
 	MOVE_SPAN,
 	REMOVE_NON_OWNED_EDGE,
@@ -714,6 +718,8 @@ func MkShardMessage(k string) (ShardRequest, ShardResponse, error) {
 		return &AddInlineSpanReq{}, &AddInlineSpanResp{}, nil
 	case k == "SET_TIME":
 		return &SetTimeReq{}, &SetTimeResp{}, nil
+	case k == "SET_DEADLINE":
+		return &SetDeadlineReq{}, &SetDeadlineResp{}, nil
 	case k == "FULL_READ_DIR":
 		return &FullReadDirReq{}, &FullReadDirResp{}, nil
 	case k == "MOVE_SPAN":
@@ -2067,6 +2073,48 @@ func (v *SetTimeResp) Pack(w io.Writer) error {
 }
 
 func (v *SetTimeResp) Unpack(r io.Reader) error {
+	return nil
+}
+
+func (v *SetDeadlineReq) ShardRequestKind() ShardMessageKind {
+	return SET_DEADLINE
+}
+
+func (v *SetDeadlineReq) Pack(w io.Writer) error {
+	if err := bincode.PackScalar(w, uint64(v.Id)); err != nil {
+		return err
+	}
+	if err := bincode.PackFixedBytes(w, 8, v.Cookie[:]); err != nil {
+		return err
+	}
+	if err := bincode.PackScalar(w, uint64(v.Duration)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (v *SetDeadlineReq) Unpack(r io.Reader) error {
+	if err := bincode.UnpackScalar(r, (*uint64)(&v.Id)); err != nil {
+		return err
+	}
+	if err := bincode.UnpackFixedBytes(r, 8, v.Cookie[:]); err != nil {
+		return err
+	}
+	if err := bincode.UnpackScalar(r, (*uint64)(&v.Duration)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (v *SetDeadlineResp) ShardResponseKind() ShardMessageKind {
+	return SET_DEADLINE
+}
+
+func (v *SetDeadlineResp) Pack(w io.Writer) error {
+	return nil
+}
+
+func (v *SetDeadlineResp) Unpack(r io.Reader) error {
 	return nil
 }
 

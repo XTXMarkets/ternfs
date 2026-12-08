@@ -129,13 +129,14 @@ const char* ternfs_err_str(int err);
 #define TERNFS_SHARD_SAME_DIRECTORY_RENAME 0xC
 #define TERNFS_SHARD_ADD_INLINE_SPAN 0x10
 #define TERNFS_SHARD_SET_TIME 0x11
+#define TERNFS_SHARD_SET_DEADLINE 0x18
 #define TERNFS_SHARD_FULL_READ_DIR 0x73
 #define TERNFS_SHARD_MOVE_SPAN 0x7B
 #define TERNFS_SHARD_REMOVE_NON_OWNED_EDGE 0x74
 #define TERNFS_SHARD_SAME_SHARD_HARD_FILE_UNLINK 0x75
-#define __print_ternfs_shard_kind(k) __print_symbolic(k, { 1, "LOOKUP" }, { 2, "STAT_FILE" }, { 4, "STAT_DIRECTORY" }, { 5, "READ_DIR" }, { 6, "CONSTRUCT_FILE" }, { 7, "ADD_SPAN_INITIATE" }, { 8, "ADD_SPAN_CERTIFY" }, { 9, "LINK_FILE" }, { 10, "SOFT_UNLINK_FILE" }, { 11, "LOCAL_FILE_SPANS" }, { 12, "SAME_DIRECTORY_RENAME" }, { 16, "ADD_INLINE_SPAN" }, { 17, "SET_TIME" }, { 115, "FULL_READ_DIR" }, { 123, "MOVE_SPAN" }, { 116, "REMOVE_NON_OWNED_EDGE" }, { 117, "SAME_SHARD_HARD_FILE_UNLINK" })
-#define TERNFS_SHARD_KIND_MAX 17
-static const u8 __ternfs_shard_kind_index_mappings[256] = {255, 0, 1, 255, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255, 255, 255, 11, 12, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 13, 15, 16, 255, 255, 255, 255, 255, 14, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+#define __print_ternfs_shard_kind(k) __print_symbolic(k, { 1, "LOOKUP" }, { 2, "STAT_FILE" }, { 4, "STAT_DIRECTORY" }, { 5, "READ_DIR" }, { 6, "CONSTRUCT_FILE" }, { 7, "ADD_SPAN_INITIATE" }, { 8, "ADD_SPAN_CERTIFY" }, { 9, "LINK_FILE" }, { 10, "SOFT_UNLINK_FILE" }, { 11, "LOCAL_FILE_SPANS" }, { 12, "SAME_DIRECTORY_RENAME" }, { 16, "ADD_INLINE_SPAN" }, { 17, "SET_TIME" }, { 24, "SET_DEADLINE" }, { 115, "FULL_READ_DIR" }, { 123, "MOVE_SPAN" }, { 116, "REMOVE_NON_OWNED_EDGE" }, { 117, "SAME_SHARD_HARD_FILE_UNLINK" })
+#define TERNFS_SHARD_KIND_MAX 18
+static const u8 __ternfs_shard_kind_index_mappings[256] = {255, 0, 1, 255, 2, 3, 4, 5, 6, 7, 8, 9, 10, 255, 255, 255, 11, 12, 255, 255, 255, 255, 255, 255, 13, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 14, 16, 17, 255, 255, 255, 255, 255, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
 const char* ternfs_shard_kind_str(int kind);
 
 #define TERNFS_CDC_MAKE_DIRECTORY 0x1
@@ -4569,6 +4570,123 @@ static inline void ternfs_set_time_resp_get_finish(struct ternfs_bincode_get_ctx
 #define ternfs_set_time_resp_put_end(ctx, prev, next) \
     { struct ternfs_set_time_resp_start** __dummy __attribute__((unused)) = &(prev); }\
     struct ternfs_set_time_resp_end* next __attribute__((unused)) = NULL
+
+#define TERNFS_SET_DEADLINE_REQ_SIZE 24
+struct ternfs_set_deadline_req_start;
+#define ternfs_set_deadline_req_get_start(ctx, start) struct ternfs_set_deadline_req_start* start = NULL
+
+struct ternfs_set_deadline_req_id { u64 x; };
+static inline void _ternfs_set_deadline_req_get_id(struct ternfs_bincode_get_ctx* ctx, struct ternfs_set_deadline_req_start** prev, struct ternfs_set_deadline_req_id* next) {
+    if (likely(ctx->err == 0)) {
+        if (unlikely(ctx->end - ctx->buf < 8)) {
+            ctx->err = TERNFS_ERR_MALFORMED_RESPONSE;
+        } else {
+            next->x = get_unaligned_le64(ctx->buf);
+            ctx->buf += 8;
+        }
+    }
+}
+#define ternfs_set_deadline_req_get_id(ctx, prev, next) \
+    struct ternfs_set_deadline_req_id next; \
+    _ternfs_set_deadline_req_get_id(ctx, &(prev), &(next))
+
+struct ternfs_set_deadline_req_cookie { u64 x; };
+static inline void _ternfs_set_deadline_req_get_cookie(struct ternfs_bincode_get_ctx* ctx, struct ternfs_set_deadline_req_id* prev, struct ternfs_set_deadline_req_cookie* next) {
+    if (likely(ctx->err == 0)) {
+        if (unlikely(ctx->end - ctx->buf < 8)) {
+            ctx->err = TERNFS_ERR_MALFORMED_RESPONSE;
+        } else {
+            next->x = get_unaligned_be64(ctx->buf);
+            ctx->buf += 8;
+        }
+    }
+}
+#define ternfs_set_deadline_req_get_cookie(ctx, prev, next) \
+    struct ternfs_set_deadline_req_cookie next; \
+    _ternfs_set_deadline_req_get_cookie(ctx, &(prev), &(next))
+
+struct ternfs_set_deadline_req_duration { u64 x; };
+static inline void _ternfs_set_deadline_req_get_duration(struct ternfs_bincode_get_ctx* ctx, struct ternfs_set_deadline_req_cookie* prev, struct ternfs_set_deadline_req_duration* next) {
+    if (likely(ctx->err == 0)) {
+        if (unlikely(ctx->end - ctx->buf < 8)) {
+            ctx->err = TERNFS_ERR_MALFORMED_RESPONSE;
+        } else {
+            next->x = get_unaligned_le64(ctx->buf);
+            ctx->buf += 8;
+        }
+    }
+}
+#define ternfs_set_deadline_req_get_duration(ctx, prev, next) \
+    struct ternfs_set_deadline_req_duration next; \
+    _ternfs_set_deadline_req_get_duration(ctx, &(prev), &(next))
+
+struct ternfs_set_deadline_req_end;
+#define ternfs_set_deadline_req_get_end(ctx, prev, next) \
+    { struct ternfs_set_deadline_req_duration* __dummy __attribute__((unused)) = &(prev); }\
+    struct ternfs_set_deadline_req_end* next = NULL
+
+static inline void ternfs_set_deadline_req_get_finish(struct ternfs_bincode_get_ctx* ctx, struct ternfs_set_deadline_req_end* end) {
+    if (unlikely(ctx->buf != ctx->end)) {
+        ctx->err = TERNFS_ERR_MALFORMED_RESPONSE;
+    }
+}
+
+#define ternfs_set_deadline_req_put_start(ctx, start) struct ternfs_set_deadline_req_start* start = NULL
+
+static inline void _ternfs_set_deadline_req_put_id(struct ternfs_bincode_put_ctx* ctx, struct ternfs_set_deadline_req_start** prev, struct ternfs_set_deadline_req_id* next, u64 x) {
+    next = NULL;
+    BUG_ON(ctx->end - ctx->cursor < 8);
+    put_unaligned_le64(x, ctx->cursor);
+    ctx->cursor += 8;
+}
+#define ternfs_set_deadline_req_put_id(ctx, prev, next, x) \
+    struct ternfs_set_deadline_req_id next; \
+    _ternfs_set_deadline_req_put_id(ctx, &(prev), &(next), x)
+
+static inline void _ternfs_set_deadline_req_put_cookie(struct ternfs_bincode_put_ctx* ctx, struct ternfs_set_deadline_req_id* prev, struct ternfs_set_deadline_req_cookie* next, u64 x) {
+    next = NULL;
+    BUG_ON(ctx->end - ctx->cursor < 8);
+    put_unaligned_be64(x, ctx->cursor);
+    ctx->cursor += 8;
+}
+#define ternfs_set_deadline_req_put_cookie(ctx, prev, next, x) \
+    struct ternfs_set_deadline_req_cookie next; \
+    _ternfs_set_deadline_req_put_cookie(ctx, &(prev), &(next), x)
+
+static inline void _ternfs_set_deadline_req_put_duration(struct ternfs_bincode_put_ctx* ctx, struct ternfs_set_deadline_req_cookie* prev, struct ternfs_set_deadline_req_duration* next, u64 x) {
+    next = NULL;
+    BUG_ON(ctx->end - ctx->cursor < 8);
+    put_unaligned_le64(x, ctx->cursor);
+    ctx->cursor += 8;
+}
+#define ternfs_set_deadline_req_put_duration(ctx, prev, next, x) \
+    struct ternfs_set_deadline_req_duration next; \
+    _ternfs_set_deadline_req_put_duration(ctx, &(prev), &(next), x)
+
+#define ternfs_set_deadline_req_put_end(ctx, prev, next) \
+    { struct ternfs_set_deadline_req_duration* __dummy __attribute__((unused)) = &(prev); }\
+    struct ternfs_set_deadline_req_end* next __attribute__((unused)) = NULL
+
+#define TERNFS_SET_DEADLINE_RESP_SIZE 0
+struct ternfs_set_deadline_resp_start;
+#define ternfs_set_deadline_resp_get_start(ctx, start) struct ternfs_set_deadline_resp_start* start = NULL
+
+struct ternfs_set_deadline_resp_end;
+#define ternfs_set_deadline_resp_get_end(ctx, prev, next) \
+    { struct ternfs_set_deadline_resp_start** __dummy __attribute__((unused)) = &(prev); }\
+    struct ternfs_set_deadline_resp_end* next = NULL
+
+static inline void ternfs_set_deadline_resp_get_finish(struct ternfs_bincode_get_ctx* ctx, struct ternfs_set_deadline_resp_end* end) {
+    if (unlikely(ctx->buf != ctx->end)) {
+        ctx->err = TERNFS_ERR_MALFORMED_RESPONSE;
+    }
+}
+
+#define ternfs_set_deadline_resp_put_start(ctx, start) struct ternfs_set_deadline_resp_start* start = NULL
+
+#define ternfs_set_deadline_resp_put_end(ctx, prev, next) \
+    { struct ternfs_set_deadline_resp_start** __dummy __attribute__((unused)) = &(prev); }\
+    struct ternfs_set_deadline_resp_end* next __attribute__((unused)) = NULL
 
 #define TERNFS_FULL_READ_DIR_REQ_MAX_SIZE 277
 struct ternfs_full_read_dir_req_start;

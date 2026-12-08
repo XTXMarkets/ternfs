@@ -1371,6 +1371,20 @@ type ScrapTransientFileReq struct {
 
 type ScrapTransientFileResp struct{}
 
+// Sets the deadline of a transient file to now plus Duration, or plus the
+// shard's transient deadline interval if that is shorter. The deadline can
+// move earlier or later. Writers send this to keep a file that they hold open
+// alive without writing to it, and to keep the deadline of a file that they
+// might abandon short. Returns FILE_NOT_FOUND if the file has been linked or
+// its deadline has passed. Doesn't change mtime.
+type SetDeadlineReq struct {
+	Id       InodeId
+	Cookie   Cookie
+	Duration uint64 // nanoseconds
+}
+
+type SetDeadlineResp struct{}
+
 type SetDirectoryInfoReq struct {
 	Id   InodeId
 	Info DirectoryInfo
@@ -2106,6 +2120,11 @@ type MoveSpanEntry struct {
 	Cookie2     Cookie
 	// The destination's deadline is moved to this, if it is earlier
 	DestinationDeadlineTime TernTime
+}
+
+type SetDeadlineEntry struct {
+	Id           InodeId
+	DeadlineTime TernTime
 }
 
 type SetTimeEntry struct {
