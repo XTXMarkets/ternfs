@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,7 +103,7 @@ func writeBlock(
 
 	initiateSpanResp := msgs.AddSpanAtLocationInitiateResp{}
 	if err := c.ShardRequest(log, lockedScratchFile.Shard(), &initiateSpanReq, &initiateSpanResp); err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to initiate span %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to initiate span at %v for file %v: %v", lockedScratchFile.Size(), file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	dstBlock := &initiateSpanResp.Resp.Blocks[0]
@@ -110,7 +111,7 @@ func writeBlock(
 	writeProof, err = c.WriteBlock(log, nil, dstBlock, newContents, blockSize, block.Crc)
 	certifySpanResp := msgs.AddSpanCertifyResp{}
 	if err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to write block %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to write block %v at %v for file %v: %v", dstBlock.BlockId, lockedScratchFile.Size(), file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	err = c.ShardRequest(
@@ -127,7 +128,7 @@ func writeBlock(
 	offset := lockedScratchFile.Size()
 	lockedScratchFile.AddSize(uint64(blockSize))
 	if err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to certify span %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to certify span at %v for file %v: %v", offset, file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	return lockedScratchFile.FileId(), dstBlock.BlockId, dstBlock.BlockServiceId, offset, nil
@@ -660,6 +661,15 @@ func (b *replaceBatch) add(log *log.Logger, c *client.Client, stats *MigrateStat
 	}
 }
 
+// file@offset of each item, for logging
+func replaceItemsString(items []msgs.ReplaceBlock) string {
+	s := make([]string, len(items))
+	for i, item := range items {
+		s[i] = fmt.Sprintf("%v@%v", item.FileId, item.ByteOffset)
+	}
+	return strings.Join(s, " ")
+}
+
 // The batch's blocks stay in a scratch file that has been or will be scrapped.
 func (b *replaceBatch) giveUp() {
 	for _, item := range b.items {
@@ -689,7 +699,7 @@ func (b *replaceBatch) flush(log *log.Logger, c *client.Client, stats *MigrateSt
 	}
 	req := msgs.ReplaceBlocksReq{ScratchId: b.scratchId, ScratchCookie: locked.Cookie(), Blocks: b.items}
 	if err := c.ShardRequest(log, locked.Shard(), &req, &msgs.ReplaceBlocksResp{}); err != nil {
-		log.Info("could not replace %v blocks in scratch file %v: %v", len(b.items), b.scratchId, err)
+		log.Info("could not replace %v blocks in scratch file %v: %v, items %s", len(b.items), b.scratchId, err, replaceItemsString(b.items))
 		locked.ClearOnUnlock(fmt.Sprintf("%v blocks were not replaced", len(b.items)))
 		b.giveUp()
 		return
@@ -835,6 +845,8 @@ type migratingBlockService struct {
 	scheduledAt          time.Time
 	inFlightFetchers     int
 	lastFetchCompletedAt time.Time
+	// files found so far by the scan in progress
+	filesFound uint64
 }
 
 type MigratorOptions struct {
@@ -1055,8 +1067,11 @@ func (m *migrator) runFileFetchers(wg *sync.WaitGroup) {
 				m.blockServicesLock.Lock()
 				if state, ok := m.scheduledBlockServices[blockServiceId]; ok {
 					state.inFlightFetchers--
+					state.filesFound += filesScheduled
 					if state.inFlightFetchers == 0 {
 						state.lastFetchCompletedAt = time.Now()
+						m.log.Info("finished scanning block service %v, found %v files for this migrator", blockServiceId, state.filesFound)
+						state.filesFound = 0
 					}
 				}
 				m.blockServicesLock.Unlock()
