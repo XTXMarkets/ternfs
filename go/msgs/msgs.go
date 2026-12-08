@@ -2080,6 +2080,16 @@ type AddSpanLocationEntry struct {
 	ByteOffset2 uint64
 }
 
+type MoveSpanDEPRECATEDEntry struct {
+	SpanSize    uint32
+	FileId1     InodeId
+	ByteOffset1 uint64
+	Cookie1     Cookie
+	FileId2     InodeId
+	ByteOffset2 uint64
+	Cookie2     Cookie
+}
+
 type MoveSpanEntry struct {
 	SpanSize    uint32
 	FileId1     InodeId
@@ -2088,6 +2098,8 @@ type MoveSpanEntry struct {
 	FileId2     InodeId
 	ByteOffset2 uint64
 	Cookie2     Cookie
+	// The destination's deadline is moved to this, if it is earlier
+	DestinationDeadlineTime TernTime
 }
 
 type SetTimeEntry struct {
