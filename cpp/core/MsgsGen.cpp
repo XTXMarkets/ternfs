@@ -12274,8 +12274,8 @@ std::ostream& operator<<(std::ostream& out, ShardLogEntryKind err) {
     case ShardLogEntryKind::SWAP_BLOCKS:
         out << "SWAP_BLOCKS";
         break;
-    case ShardLogEntryKind::MOVE_SPAN:
-        out << "MOVE_SPAN";
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
+        out << "MOVE_SPAN_DE_PR_EC_AT_ED";
         break;
     case ShardLogEntryKind::SET_TIME:
         out << "SET_TIME";
@@ -12306,6 +12306,9 @@ std::ostream& operator<<(std::ostream& out, ShardLogEntryKind err) {
         break;
     case ShardLogEntryKind::REPLACE_BLOCKS:
         out << "REPLACE_BLOCKS";
+        break;
+    case ShardLogEntryKind::MOVE_SPAN:
+        out << "MOVE_SPAN";
         break;
     case ShardLogEntryKind::EMPTY:
         out << "EMPTY";
@@ -12945,7 +12948,7 @@ std::ostream& operator<<(std::ostream& out, const SwapBlocksEntry& x) {
     return out;
 }
 
-void MoveSpanEntry::pack(BincodeBuf& buf) const {
+void MoveSpanDEPRECATEDEntry::pack(BincodeBuf& buf) const {
     buf.packScalar<uint32_t>(spanSize);
     fileId1.pack(buf);
     buf.packScalar<uint64_t>(byteOffset1);
@@ -12954,7 +12957,7 @@ void MoveSpanEntry::pack(BincodeBuf& buf) const {
     buf.packScalar<uint64_t>(byteOffset2);
     buf.packFixedBytes<8>(cookie2);
 }
-void MoveSpanEntry::unpack(BincodeBuf& buf) {
+void MoveSpanDEPRECATEDEntry::unpack(BincodeBuf& buf) {
     spanSize = buf.unpackScalar<uint32_t>();
     fileId1.unpack(buf);
     byteOffset1 = buf.unpackScalar<uint64_t>();
@@ -12963,7 +12966,7 @@ void MoveSpanEntry::unpack(BincodeBuf& buf) {
     byteOffset2 = buf.unpackScalar<uint64_t>();
     buf.unpackFixedBytes<8>(cookie2);
 }
-void MoveSpanEntry::clear() {
+void MoveSpanDEPRECATEDEntry::clear() {
     spanSize = uint32_t(0);
     fileId1 = InodeId();
     byteOffset1 = uint64_t(0);
@@ -12972,7 +12975,7 @@ void MoveSpanEntry::clear() {
     byteOffset2 = uint64_t(0);
     cookie2.clear();
 }
-bool MoveSpanEntry::operator==(const MoveSpanEntry& rhs) const {
+bool MoveSpanDEPRECATEDEntry::operator==(const MoveSpanDEPRECATEDEntry& rhs) const {
     if ((uint32_t)this->spanSize != (uint32_t)rhs.spanSize) { return false; };
     if ((InodeId)this->fileId1 != (InodeId)rhs.fileId1) { return false; };
     if ((uint64_t)this->byteOffset1 != (uint64_t)rhs.byteOffset1) { return false; };
@@ -12982,8 +12985,8 @@ bool MoveSpanEntry::operator==(const MoveSpanEntry& rhs) const {
     if (cookie2 != rhs.cookie2) { return false; };
     return true;
 }
-std::ostream& operator<<(std::ostream& out, const MoveSpanEntry& x) {
-    out << "MoveSpanEntry(" << "SpanSize=" << x.spanSize << ", " << "FileId1=" << x.fileId1 << ", " << "ByteOffset1=" << x.byteOffset1 << ", " << "Cookie1=" << x.cookie1 << ", " << "FileId2=" << x.fileId2 << ", " << "ByteOffset2=" << x.byteOffset2 << ", " << "Cookie2=" << x.cookie2 << ")";
+std::ostream& operator<<(std::ostream& out, const MoveSpanDEPRECATEDEntry& x) {
+    out << "MoveSpanDEPRECATEDEntry(" << "SpanSize=" << x.spanSize << ", " << "FileId1=" << x.fileId1 << ", " << "ByteOffset1=" << x.byteOffset1 << ", " << "Cookie1=" << x.cookie1 << ", " << "FileId2=" << x.fileId2 << ", " << "ByteOffset2=" << x.byteOffset2 << ", " << "Cookie2=" << x.cookie2 << ")";
     return out;
 }
 
@@ -13299,6 +13302,52 @@ std::ostream& operator<<(std::ostream& out, const ReplaceBlocksEntry& x) {
     return out;
 }
 
+void MoveSpanEntry::pack(BincodeBuf& buf) const {
+    buf.packScalar<uint32_t>(spanSize);
+    fileId1.pack(buf);
+    buf.packScalar<uint64_t>(byteOffset1);
+    buf.packFixedBytes<8>(cookie1);
+    fileId2.pack(buf);
+    buf.packScalar<uint64_t>(byteOffset2);
+    buf.packFixedBytes<8>(cookie2);
+    destinationDeadlineTime.pack(buf);
+}
+void MoveSpanEntry::unpack(BincodeBuf& buf) {
+    spanSize = buf.unpackScalar<uint32_t>();
+    fileId1.unpack(buf);
+    byteOffset1 = buf.unpackScalar<uint64_t>();
+    buf.unpackFixedBytes<8>(cookie1);
+    fileId2.unpack(buf);
+    byteOffset2 = buf.unpackScalar<uint64_t>();
+    buf.unpackFixedBytes<8>(cookie2);
+    destinationDeadlineTime.unpack(buf);
+}
+void MoveSpanEntry::clear() {
+    spanSize = uint32_t(0);
+    fileId1 = InodeId();
+    byteOffset1 = uint64_t(0);
+    cookie1.clear();
+    fileId2 = InodeId();
+    byteOffset2 = uint64_t(0);
+    cookie2.clear();
+    destinationDeadlineTime = TernTime();
+}
+bool MoveSpanEntry::operator==(const MoveSpanEntry& rhs) const {
+    if ((uint32_t)this->spanSize != (uint32_t)rhs.spanSize) { return false; };
+    if ((InodeId)this->fileId1 != (InodeId)rhs.fileId1) { return false; };
+    if ((uint64_t)this->byteOffset1 != (uint64_t)rhs.byteOffset1) { return false; };
+    if (cookie1 != rhs.cookie1) { return false; };
+    if ((InodeId)this->fileId2 != (InodeId)rhs.fileId2) { return false; };
+    if ((uint64_t)this->byteOffset2 != (uint64_t)rhs.byteOffset2) { return false; };
+    if (cookie2 != rhs.cookie2) { return false; };
+    if ((TernTime)this->destinationDeadlineTime != (TernTime)rhs.destinationDeadlineTime) { return false; };
+    return true;
+}
+std::ostream& operator<<(std::ostream& out, const MoveSpanEntry& x) {
+    out << "MoveSpanEntry(" << "SpanSize=" << x.spanSize << ", " << "FileId1=" << x.fileId1 << ", " << "ByteOffset1=" << x.byteOffset1 << ", " << "Cookie1=" << x.cookie1 << ", " << "FileId2=" << x.fileId2 << ", " << "ByteOffset2=" << x.byteOffset2 << ", " << "Cookie2=" << x.cookie2 << ", " << "DestinationDeadlineTime=" << x.destinationDeadlineTime << ")";
+    return out;
+}
+
 const ConstructFileEntry& ShardLogEntryContainer::getConstructFile() const {
     ALWAYS_ASSERT(_kind == ShardLogEntryKind::CONSTRUCT_FILE, "%s != %s", _kind, ShardLogEntryKind::CONSTRUCT_FILE);
     return std::get<0>(_data);
@@ -13497,12 +13546,12 @@ SwapBlocksEntry& ShardLogEntryContainer::setSwapBlocks() {
     auto& x = _data.emplace<21>();
     return x;
 }
-const MoveSpanEntry& ShardLogEntryContainer::getMoveSpan() const {
-    ALWAYS_ASSERT(_kind == ShardLogEntryKind::MOVE_SPAN, "%s != %s", _kind, ShardLogEntryKind::MOVE_SPAN);
+const MoveSpanDEPRECATEDEntry& ShardLogEntryContainer::getMoveSpanDEPRECATED() const {
+    ALWAYS_ASSERT(_kind == ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED, "%s != %s", _kind, ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED);
     return std::get<22>(_data);
 }
-MoveSpanEntry& ShardLogEntryContainer::setMoveSpan() {
-    _kind = ShardLogEntryKind::MOVE_SPAN;
+MoveSpanDEPRECATEDEntry& ShardLogEntryContainer::setMoveSpanDEPRECATED() {
+    _kind = ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED;
     auto& x = _data.emplace<22>();
     return x;
 }
@@ -13596,6 +13645,15 @@ ReplaceBlocksEntry& ShardLogEntryContainer::setReplaceBlocks() {
     auto& x = _data.emplace<32>();
     return x;
 }
+const MoveSpanEntry& ShardLogEntryContainer::getMoveSpan() const {
+    ALWAYS_ASSERT(_kind == ShardLogEntryKind::MOVE_SPAN, "%s != %s", _kind, ShardLogEntryKind::MOVE_SPAN);
+    return std::get<33>(_data);
+}
+MoveSpanEntry& ShardLogEntryContainer::setMoveSpan() {
+    _kind = ShardLogEntryKind::MOVE_SPAN;
+    auto& x = _data.emplace<33>();
+    return x;
+}
 ShardLogEntryContainer::ShardLogEntryContainer() {
     clear();
 }
@@ -13679,8 +13737,8 @@ void ShardLogEntryContainer::operator=(const ShardLogEntryContainer& other) {
     case ShardLogEntryKind::SWAP_BLOCKS:
         setSwapBlocks() = other.getSwapBlocks();
         break;
-    case ShardLogEntryKind::MOVE_SPAN:
-        setMoveSpan() = other.getMoveSpan();
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
+        setMoveSpanDEPRECATED() = other.getMoveSpanDEPRECATED();
         break;
     case ShardLogEntryKind::SET_TIME:
         setSetTime() = other.getSetTime();
@@ -13711,6 +13769,9 @@ void ShardLogEntryContainer::operator=(const ShardLogEntryContainer& other) {
         break;
     case ShardLogEntryKind::REPLACE_BLOCKS:
         setReplaceBlocks() = other.getReplaceBlocks();
+        break;
+    case ShardLogEntryKind::MOVE_SPAN:
+        setMoveSpan() = other.getMoveSpan();
         break;
     default:
         throw TERN_EXCEPTION("bad ShardLogEntryKind kind %s", other.kind());
@@ -13769,7 +13830,7 @@ size_t ShardLogEntryContainer::packedSize() const {
         return sizeof(ShardLogEntryKind) + std::get<20>(_data).packedSize();
     case ShardLogEntryKind::SWAP_BLOCKS:
         return sizeof(ShardLogEntryKind) + std::get<21>(_data).packedSize();
-    case ShardLogEntryKind::MOVE_SPAN:
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
         return sizeof(ShardLogEntryKind) + std::get<22>(_data).packedSize();
     case ShardLogEntryKind::SET_TIME:
         return sizeof(ShardLogEntryKind) + std::get<23>(_data).packedSize();
@@ -13791,6 +13852,8 @@ size_t ShardLogEntryContainer::packedSize() const {
         return sizeof(ShardLogEntryKind) + std::get<31>(_data).packedSize();
     case ShardLogEntryKind::REPLACE_BLOCKS:
         return sizeof(ShardLogEntryKind) + std::get<32>(_data).packedSize();
+    case ShardLogEntryKind::MOVE_SPAN:
+        return sizeof(ShardLogEntryKind) + std::get<33>(_data).packedSize();
     default:
         throw TERN_EXCEPTION("bad ShardLogEntryKind kind %s", _kind);
     }
@@ -13865,7 +13928,7 @@ void ShardLogEntryContainer::pack(BincodeBuf& buf) const {
     case ShardLogEntryKind::SWAP_BLOCKS:
         std::get<21>(_data).pack(buf);
         break;
-    case ShardLogEntryKind::MOVE_SPAN:
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
         std::get<22>(_data).pack(buf);
         break;
     case ShardLogEntryKind::SET_TIME:
@@ -13897,6 +13960,9 @@ void ShardLogEntryContainer::pack(BincodeBuf& buf) const {
         break;
     case ShardLogEntryKind::REPLACE_BLOCKS:
         std::get<32>(_data).pack(buf);
+        break;
+    case ShardLogEntryKind::MOVE_SPAN:
+        std::get<33>(_data).pack(buf);
         break;
     default:
         throw TERN_EXCEPTION("bad ShardLogEntryKind kind %s", _kind);
@@ -13972,7 +14038,7 @@ void ShardLogEntryContainer::unpack(BincodeBuf& buf) {
     case ShardLogEntryKind::SWAP_BLOCKS:
         _data.emplace<21>().unpack(buf);
         break;
-    case ShardLogEntryKind::MOVE_SPAN:
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
         _data.emplace<22>().unpack(buf);
         break;
     case ShardLogEntryKind::SET_TIME:
@@ -14004,6 +14070,9 @@ void ShardLogEntryContainer::unpack(BincodeBuf& buf) {
         break;
     case ShardLogEntryKind::REPLACE_BLOCKS:
         _data.emplace<32>().unpack(buf);
+        break;
+    case ShardLogEntryKind::MOVE_SPAN:
+        _data.emplace<33>().unpack(buf);
         break;
     default:
         throw BINCODE_EXCEPTION("bad ShardLogEntryKind kind %s", _kind);
@@ -14058,8 +14127,8 @@ bool ShardLogEntryContainer::operator==(const ShardLogEntryContainer& other) con
         return getRemoveOwnedSnapshotFileEdge() == other.getRemoveOwnedSnapshotFileEdge();
     case ShardLogEntryKind::SWAP_BLOCKS:
         return getSwapBlocks() == other.getSwapBlocks();
-    case ShardLogEntryKind::MOVE_SPAN:
-        return getMoveSpan() == other.getMoveSpan();
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
+        return getMoveSpanDEPRECATED() == other.getMoveSpanDEPRECATED();
     case ShardLogEntryKind::SET_TIME:
         return getSetTime() == other.getSetTime();
     case ShardLogEntryKind::REMOVE_ZERO_BLOCK_SERVICE_FILES:
@@ -14080,6 +14149,8 @@ bool ShardLogEntryContainer::operator==(const ShardLogEntryContainer& other) con
         return getHeartbeat() == other.getHeartbeat();
     case ShardLogEntryKind::REPLACE_BLOCKS:
         return getReplaceBlocks() == other.getReplaceBlocks();
+    case ShardLogEntryKind::MOVE_SPAN:
+        return getMoveSpan() == other.getMoveSpan();
     default:
         throw BINCODE_EXCEPTION("bad ShardLogEntryKind kind %s", _kind);
     }
@@ -14153,8 +14224,8 @@ std::ostream& operator<<(std::ostream& out, const ShardLogEntryContainer& x) {
     case ShardLogEntryKind::SWAP_BLOCKS:
         out << x.getSwapBlocks();
         break;
-    case ShardLogEntryKind::MOVE_SPAN:
-        out << x.getMoveSpan();
+    case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
+        out << x.getMoveSpanDEPRECATED();
         break;
     case ShardLogEntryKind::SET_TIME:
         out << x.getSetTime();
@@ -14185,6 +14256,9 @@ std::ostream& operator<<(std::ostream& out, const ShardLogEntryContainer& x) {
         break;
     case ShardLogEntryKind::REPLACE_BLOCKS:
         out << x.getReplaceBlocks();
+        break;
+    case ShardLogEntryKind::MOVE_SPAN:
+        out << x.getMoveSpan();
         break;
     case ShardLogEntryKind::EMPTY:
         out << "EMPTY";
