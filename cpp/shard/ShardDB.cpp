@@ -1776,7 +1776,7 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    TernError _prepareMoveSpan(TernTime time, const MoveSpanReq& req, MoveSpanDEPRECATEDEntry& entry) {
+    TernError _prepareMoveSpan(TernTime time, const MoveSpanReq& req, MoveSpanEntry& entry) {
         if (req.fileId1.type() == InodeType::DIRECTORY || req.fileId2.type() == InodeType::DIRECTORY) {
             return TernError::TYPE_IS_DIRECTORY;
         }
@@ -1798,6 +1798,10 @@ struct ShardDBImpl {
         entry.cookie2 = req.cookie2;
         entry.byteOffset2 = req.byteOffset2;
         entry.spanSize = req.spanSize;
+        // Nobody is expected to certify the moved span, which makes the
+        // destination garbage. Expire it soon, so that the migrator can
+        // replace its blocks and GC can destruct it.
+        entry.destinationDeadlineTime = time + MOVE_SPAN_DESTINATION_DEADLINE;
         return TernError::NO_ERROR;
     }
 
@@ -1927,7 +1931,7 @@ struct ShardDBImpl {
             err = _prepareReplaceBlocks(time, req.getReplaceBlocks(), logEntryBody.setReplaceBlocks());
             break;
         case ShardMessageKind::MOVE_SPAN:
-            err = _prepareMoveSpan(time, req.getMoveSpan(), logEntryBody.setMoveSpanDEPRECATED());
+            err = _prepareMoveSpan(time, req.getMoveSpan(), logEntryBody.setMoveSpan());
             break;
         case ShardMessageKind::SET_TIME:
             err = _prepareSetTime(time, req.getSetTime(), logEntryBody.setSetTime());

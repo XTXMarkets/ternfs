@@ -1474,8 +1474,14 @@ type BlockServiceFilesResp struct {
 	FileIds []InodeId
 }
 
-// Moves a span (possibly dirty) from the end of a file onto another file
-// (last span must be clean). Useful to get rid of bad under construction spans.
+// Moves a dirty span from the end of a file onto the end of another file,
+// whose last span must be clean. Useful to get rid of bad under construction
+// spans.
+//
+// Nobody is expected to certify the moved span, so the destination file is
+// garbage: its deadline is cut to ten minutes after the move, which leaves time
+// for a retried request. Certifying the moved span in time puts the deadline
+// back as for any other write.
 type MoveSpanReq struct {
 	SpanSize    uint32
 	FileId1     InodeId
