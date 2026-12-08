@@ -832,6 +832,7 @@ type fileMigrationResult struct {
 const blockServiceRescanInterval = 1 * time.Hour
 
 type migratingBlockService struct {
+	scheduledAt          time.Time
 	inFlightFetchers     int
 	lastFetchCompletedAt time.Time
 }
@@ -846,10 +847,12 @@ type MigratorOptions struct {
 	// If set, only block services in this failure domain are migrated.
 	FailureDomain string
 	LocationId    msgs.Location
-	// Use REPLACE_BLOCKS for blocks in decommissioned block services. Only set
-	// this once every shard knows the request: older shards drop it, so every
-	// file would wait for a timeout.
+	// Use REPLACE_BLOCKS for blocks in decommissioned block services.
 	ReplaceDecommissioned bool
+	// The delay between scheduling a decomissioned block service and scanning it.
+	// Shards findout about decommissioned block services every 30 seconds, so
+	// this should be at least 1 minute.
+	FirstScanDelay time.Duration
 }
 
 type migrator struct {
@@ -871,6 +874,7 @@ type migrator struct {
 	failureDomainFilter       string
 	locationId                msgs.Location
 	replaceDecommissioned     bool
+	firstScanDelay            time.Duration
 }
 
 func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *migrator {
@@ -891,6 +895,7 @@ func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *mi
 		failureDomainFilter:       opts.FailureDomain,
 		locationId:                opts.LocationId,
 		replaceDecommissioned:     opts.ReplaceDecommissioned,
+		firstScanDelay:            opts.FirstScanDelay,
 	}
 	for i := range len(res.fileFetchers) {
 		res.fileFetchers[i] = make(chan msgs.BlockServiceId, 500)
@@ -903,8 +908,11 @@ func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *mi
 func (m *migrator) isScheduled(blockService *msgs.BlockService, blockSize uint32, block *msgs.FetchedBlock) (bool, error) {
 	m.blockServicesLock.RLock()
 	defer m.blockServicesLock.RUnlock()
-	_, ok := m.scheduledBlockServices[blockService.Id]
-	return ok, nil
+	state, ok := m.scheduledBlockServices[blockService.Id]
+	// A file found by the scan of another block service may also have
+	// blocks here, and the shards might not know yet that they can replace
+	// them.
+	return ok && time.Since(state.scheduledAt) >= m.firstScanDelay, nil
 }
 
 func (m *migrator) Run() {
@@ -976,10 +984,13 @@ func (m *migrator) UpdateScheduled(blockServices []msgs.BlockServiceId) {
 		state, ok := m.scheduledBlockServices[bs]
 		if !ok {
 			m.log.Info("scheduling block service %v", bs)
-			state = &migratingBlockService{}
+			state = &migratingBlockService{scheduledAt: time.Now()}
 			m.scheduledBlockServices[bs] = state
 		}
 		if state.inFlightFetchers > 0 {
+			continue
+		}
+		if time.Since(state.scheduledAt) < m.firstScanDelay {
 			continue
 		}
 		if time.Since(state.lastFetchCompletedAt) < blockServiceRescanInterval {

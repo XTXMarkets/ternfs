@@ -447,6 +447,7 @@ func main() {
 				FailureDomain:         *migrateFailureDomain,
 				LocationId:            msgs.Location(*migrateLocation),
 				ReplaceDecommissioned: *migrateReplaceDecommissioned,
+				FirstScanDelay:        2 * time.Minute,
 			})
 			migrator.Run()
 		}()
