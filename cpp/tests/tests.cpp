@@ -1427,7 +1427,7 @@ TEST_CASE("replace blocks in transient files") {
     }
 }
 
-TEST_CASE("move span entries and the destination's deadline") {
+TEST_CASE("move span expires the destination file") {
     ReplaceBlocksTest f;
     // A writer gives up on its dirty last span and moves it out of the way.
     auto file = f.makeFile(1, false, false);
@@ -1441,36 +1441,69 @@ TEST_CASE("move span entries and the destination's deadline") {
     move.fileId2 = holder.id;
     move.byteOffset2 = 0;
     move.cookie2 = holder.cookie;
+    MoveSpanReq moveReq = move;
     NO_TERN_ERROR(f.prepare());
-    REQUIRE(f.entry->body.kind() == ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED);
-    // the same move as an entry that carries the destination's deadline
-    auto withDeadline = [&](TernTime deadline) {
-        const auto& old = f.entry->body.getMoveSpanDEPRECATED();
-        ShardLogEntry entry;
-        entry.time = f.entry->time;
-        auto& moveEntry = entry.body.setMoveSpan();
-        moveEntry.spanSize = old.spanSize;
-        moveEntry.fileId1 = old.fileId1;
-        moveEntry.byteOffset1 = old.byteOffset1;
-        moveEntry.cookie1 = old.cookie1;
-        moveEntry.fileId2 = old.fileId2;
-        moveEntry.byteOffset2 = old.byteOffset2;
-        moveEntry.cookie2 = old.cookie2;
-        moveEntry.destinationDeadlineTime = deadline;
-        return entry;
-    };
-    SUBCASE("the deprecated entry leaves the deadline alone") {
+    REQUIRE(f.entry->body.kind() == ShardLogEntryKind::MOVE_SPAN);
+    auto deadline = f.entry->time + MOVE_SPAN_DESTINATION_DEADLINE;
+    CHECK(f.entry->body.getMoveSpan().destinationDeadlineTime == deadline);
+    holder.blocks = file.blocks;
+
+    SUBCASE("a deprecated entry leaves the deadline alone") {
+        const auto& entry = f.entry->body.getMoveSpan();
+        ShardLogEntry old;
+        old.time = f.entry->time;
+        auto& oldMove = old.body.setMoveSpanDEPRECATED();
+        oldMove.spanSize = entry.spanSize;
+        oldMove.fileId1 = entry.fileId1;
+        oldMove.byteOffset1 = entry.byteOffset1;
+        oldMove.cookie1 = entry.cookie1;
+        oldMove.fileId2 = entry.fileId2;
+        oldMove.byteOffset2 = entry.byteOffset2;
+        oldMove.cookie2 = entry.cookie2;
+        NO_TERN_ERROR(f.applyEntry(old));
+        CHECK(f.deadline(holder.id) == before);
+    }
+    SUBCASE("the move cuts the deadline") {
         NO_TERN_ERROR(f.applyEntry(*f.entry));
-        CHECK(f.deadline(holder.id) == before);
-    }
-    SUBCASE("the entry moves the deadline earlier") {
-        auto deadline = f.entry->time + 10_mins;
-        NO_TERN_ERROR(f.applyEntry(withDeadline(deadline)));
         CHECK(f.deadline(holder.id) == deadline);
+
+        SUBCASE("a retried move still succeeds after the deadline") {
+            _setCurrentTime(ternNow() + MOVE_SPAN_DESTINATION_DEADLINE);
+            f.req->setMoveSpan() = moveReq;
+            f.apply();
+            CHECK(f.deadline(holder.id) == deadline);
+        }
+        SUBCASE("the migrator can replace the moved span's blocks after the deadline") {
+            f.decommission(1);
+            auto block = f.addScratch(4);
+            CHECK(f.replace({f.item(holder, 0, 1, block)}) == TernError::SPAN_NOT_FOUND);
+            _setCurrentTime(ternNow() + MOVE_SPAN_DESTINATION_DEADLINE);
+            NO_TERN_ERROR(f.replace({f.item(holder, 0, 1, block)}));
+            CHECK_FALSE(contains(f.filesIn(1), holder.id));
+            CHECK(contains(f.filesIn(4), holder.id));
+        }
+        SUBCASE("certifying the moved span puts the deadline back") {
+            auto blocks = f.spanBlocks(holder.id);
+            auto& certify = f.req->setAddSpanCertify();
+            certify.fileId = holder.id;
+            certify.cookie = holder.cookie;
+            certify.byteOffset = 0;
+            for (const auto& [offset, blockId, bs] : blocks) {
+                certify.proofs.els.push_back(f.proof('W', bs, blockId));
+            }
+            f.apply();
+            CHECK(f.deadline(holder.id) == ternNow() + DEFAULT_DEADLINE_INTERVAL);
+        }
     }
-    SUBCASE("but never later") {
-        NO_TERN_ERROR(f.applyEntry(withDeadline(before + 1_hours)));
-        CHECK(f.deadline(holder.id) == before);
+    SUBCASE("the move never makes the deadline later") {
+        auto& scrap = f.req->setScrapTransientFile();
+        scrap.id = holder.id;
+        scrap.cookie = holder.cookie;
+        f.apply();
+        auto scrapped = f.deadline(holder.id);
+        f.req->setMoveSpan() = moveReq;
+        f.apply();
+        CHECK(f.deadline(holder.id) == scrapped);
     }
 }
 
