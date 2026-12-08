@@ -42,6 +42,12 @@ struct ternfs_transient_span* ternfs_new_transient_span(struct ternfs_inode* eno
 void ternfs_hold_transient_span(struct ternfs_transient_span* span);
 bool ternfs_put_transient_span(struct ternfs_transient_span* span);
 
+extern int ternfs_heartbeat_transient_files;
+
+void ternfs_transient_init_heartbeat(struct ternfs_inode* enode);
+void ternfs_transient_start_heartbeat(struct ternfs_inode* enode);
+void ternfs_transient_span_written(struct ternfs_inode* enode);
+
 // Requires the inode lock and initialized transient state. Waits for any
 // flushing span, frees the current writing span, then drops the saved mm.
 void ternfs_release_transient_file(struct ternfs_inode* enode);

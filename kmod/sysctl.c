@@ -13,6 +13,7 @@
 #include "file.h"
 #include "block.h"
 #include "metadata.h"
+#include "transient.h"
 
 int ternfs_debug_output = 0;
 
@@ -143,6 +144,7 @@ static struct ctl_table ternfs_cb_sysctls[] = {
     TERNFS_CTL_UINT(file_io_timeout_sec),
     TERNFS_CTL_UINT(file_io_retry_refresh_span_interval_sec),
     TERNFS_CTL_UINT(disable_ftruncate),
+    TERNFS_CTL_BOOL(heartbeat_transient_files),
     TERNFS_CTL_INT_JIFFIES(rename_idempotency_window),
 
     {

@@ -5,6 +5,7 @@
 #include "file.h"
 #include "metadata.h"
 #include "trace.h"
+#include "transient.h"
 
 int ternfs_atime_on_open = 0;
 
@@ -59,6 +60,8 @@ int ternfs_file_open(struct inode* inode, struct file* filp) {
         // descriptor flush the original writer's file on close.
         if (!(filp->f_mode & FMODE_WRITE)) {
             err = -EBUSY;
+        } else {
+            ternfs_transient_start_heartbeat(enode);
         }
     } else {
         // Existing files remain readable regardless of their open mode;

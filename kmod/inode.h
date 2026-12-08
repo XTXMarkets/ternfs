@@ -52,6 +52,11 @@ struct ternfs_inode_file {
     // it frees the mm before it frees the files. And we need the mm to account the
     // MM_FILEPAGES in the file flushing logic.
     struct mm_struct* mm;
+    // Requested deadline interval in nanoseconds, fixed at creation. Zero disables heartbeats.
+    u64 deadline_interval_ns;
+    // Jiffies between heartbeats, set once from the first successful reply.
+    unsigned long heartbeat_period;
+    struct delayed_work heartbeat_work;
 };
 
 struct ternfs_dirents {

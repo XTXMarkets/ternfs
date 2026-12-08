@@ -838,6 +838,35 @@ int ternfs_shard_set_time(struct ternfs_fs_info* info, u64 file, u64 mtime, u64 
     return 0;
 }
 
+int ternfs_shard_extend_deadline(struct ternfs_fs_info* info, u64 file, u64 cookie, u64 interval, u64* deadline) {
+    struct sk_buff* skb;
+    u32 attempts;
+    u64 req_id = alloc_request_id();
+    u8 kind = TERNFS_SHARD_EXTEND_DEADLINE;
+    {
+        PREPARE_SHARD_REQ_CTX(TERNFS_EXTEND_DEADLINE_REQ_SIZE);
+        ternfs_extend_deadline_req_put_start(&ctx, start);
+        ternfs_extend_deadline_req_put_id(&ctx, start, file_id, file);
+        ternfs_extend_deadline_req_put_cookie(&ctx, file_id, req_cookie, cookie);
+        ternfs_extend_deadline_req_put_interval(&ctx, req_cookie, req_interval, interval);
+        ternfs_extend_deadline_req_put_end(&ctx, req_interval, end);
+        skb = ternfs_send_shard_req(info, ternfs_inode_shard(file), req_id, &ctx, &attempts);
+        if (IS_ERR(skb)) { return PTR_ERR(skb); }
+    }
+
+    {
+        PREPARE_SHARD_RESP_CTX();
+        ternfs_extend_deadline_resp_get_start(&ctx, start);
+        ternfs_extend_deadline_resp_get_deadline_time(&ctx, start, resp_deadline);
+        ternfs_extend_deadline_resp_get_end(&ctx, resp_deadline, end);
+        ternfs_extend_deadline_resp_get_finish(&ctx, end);
+        FINISH_RESP();
+        *deadline = resp_deadline.x;
+    }
+
+    return 0;
+}
+
 int ternfs_shard_add_span_initiate(
     struct ternfs_fs_info* info, void* data, u64 file, u64 cookie, u64 offset, u32 size, u32 crc, u8 storage_class, u8 parity, u8 stripes, u32 cell_size, u32* cell_crcs,
     u16 blacklist_length, char (*blacklist)[16],

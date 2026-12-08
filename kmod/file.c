@@ -130,6 +130,7 @@ static void write_block_finalize(struct ternfs_transient_span* span, int b, u64 
             enode->inode.i_ino, enode->file.cookie, span->offset, span->parity,
             span->block_ids, span->blocks_proofs
         ));
+        if (err == 0) { ternfs_transient_span_written(enode); }
     }
 
     if (finished_writing) {
@@ -217,6 +218,7 @@ static int add_span_initiate(struct ternfs_transient_span* span) {
         // this means that we've failed to do the metadata (not the blocks), we can't recover from this
         return err;
     }
+    ternfs_transient_span_written(enode);
 
     // send all the requests. at this point we never fail, we instead defer
     // failure to the block requests. we intentionally let all the requests
@@ -545,6 +547,7 @@ static int start_flushing(struct ternfs_inode* enode, bool non_blocking) {
             span->offset, span->written, data, span->written
         ));
         kunmap(page);
+        if (err == 0) { ternfs_transient_span_written(enode); }
     } else if (span->storage_class != TERNFS_EMPTY_STORAGE) {
         // The real deal, we need to write blocks. Note that
         // this guy is tasked with releasing the flushing semaphore
