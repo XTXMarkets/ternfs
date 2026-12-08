@@ -1586,6 +1586,20 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
+    TernError _prepareSetDeadline(TernTime time, const SetDeadlineReq& req, SetDeadlineEntry& entry) {
+        if (req.id.shard() != _shid) {
+            return TernError::BAD_SHARD;
+        }
+        TernError err = _checkTransientFileCookie(req.id, req.cookie.data);
+        if (err != TernError::NO_ERROR) {
+            return err;
+        }
+        entry.id = req.id;
+        // No later than a write would put it
+        entry.deadlineTime = time + std::min<uint64_t>(req.duration, _transientDeadlineInterval.ns);
+        return TernError::NO_ERROR;
+    }
+
     TernError _prepareRemoveSpanCertify(TernTime time, const RemoveSpanCertifyReq& req, RemoveSpanCertifyEntry& entry) {
         if (req.fileId.type() != InodeType::FILE && req.fileId.type() != InodeType::SYMLINK) {
             return TernError::TYPE_IS_DIRECTORY;
@@ -1914,6 +1928,9 @@ struct ShardDBImpl {
             break;
         case ShardMessageKind::SCRAP_TRANSIENT_FILE:
             err = _prepareScrapTransientFile(time, req.getScrapTransientFile(), logEntryBody.setScrapTransientFile());
+            break;
+        case ShardMessageKind::SET_DEADLINE:
+            err = _prepareSetDeadline(time, req.getSetDeadline(), logEntryBody.setSetDeadline());
             break;
         case ShardMessageKind::REMOVE_SPAN_CERTIFY:
             err = _prepareRemoveSpanCertify(time, req.getRemoveSpanCertify(), logEntryBody.setRemoveSpanCertify());
@@ -3405,6 +3422,24 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
+    TernError _applySetDeadline(TernTime time, rocksdb::WriteBatch& batch, const SetDeadlineEntry& entry, SetDeadlineResp& resp) {
+        std::string transientValue;
+        ExternalValue<TransientFileBody> transientBody;
+        // A file past its deadline might already be partly destroyed by GC,
+        // so it can't be brought back.
+        TernError err = _getTransientFile({}, time, false, entry.id, transientValue, transientBody);
+        if (err != TernError::NO_ERROR) {
+            return err;
+        }
+
+        transientBody().setDeadline(entry.deadlineTime);
+        {
+            auto k = InodeIdKey::Static(entry.id);
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientBody.toSlice()));
+        }
+        return TernError::NO_ERROR;
+    }
+
     TernError _applyRemoveSpanCertify(TernTime time, rocksdb::WriteBatch& batch, const RemoveSpanCertifyEntry& entry, RemoveSpanCertifyResp& resp) {
         std::string fileValue;
         ExternalValue<TransientFileBody> file;
@@ -4150,6 +4185,9 @@ struct ShardDBImpl {
         case ShardLogEntryKind::MOVE_SPAN:
             err = _applyMoveSpan(time, batch, logEntryBody.getMoveSpan(), resp.setMoveSpan());
             break;
+        case ShardLogEntryKind::SET_DEADLINE:
+            err = _applySetDeadline(time, batch, logEntryBody.getSetDeadline(), resp.setSetDeadline());
+            break;
         case ShardLogEntryKind::SET_TIME:
             err = _applySetTime(time, batch, logEntryBody.getSetTime(), resp.setSetTime());
             break;
@@ -4409,6 +4447,7 @@ bool readOnlyShardReq(const ShardMessageKind kind) {
     case ShardMessageKind::ADD_SPAN_LOCATION:
     case ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE:
     case ShardMessageKind::SCRAP_TRANSIENT_FILE:
+    case ShardMessageKind::SET_DEADLINE:
     case ShardMessageKind::GET_LINK_ENTRIES:
     case ShardMessageKind::WAIT_STATE_APPLIED:
         return false;

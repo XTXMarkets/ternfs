@@ -1559,6 +1559,7 @@ func generateCpp(errors []string, shardReqResps []reqRespType, cdcReqResps []req
 			reflect.TypeOf(msgs.HeartbeatEntry{}),
 			reflect.TypeOf(msgs.ReplaceBlocksEntry{}),
 			reflect.TypeOf(msgs.MoveSpanEntry{}),
+			reflect.TypeOf(msgs.SetDeadlineEntry{}),
 		},
 	)
 
@@ -1767,6 +1768,11 @@ func main() {
 			0x11,
 			reflect.TypeOf(msgs.SetTimeReq{}),
 			reflect.TypeOf(msgs.SetTimeResp{}),
+		},
+		{
+			0x18,
+			reflect.TypeOf(msgs.SetDeadlineReq{}),
+			reflect.TypeOf(msgs.SetDeadlineResp{}),
 		},
 		// this was marked as a "private" operation, but we now use it in
 		// the client (to check deleted edges)
