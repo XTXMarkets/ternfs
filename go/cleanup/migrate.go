@@ -30,6 +30,7 @@ type MigrateStats struct {
 	MigratedBlocks uint64
 	MigratedBytes  uint64
 	FilesToMigrate uint64
+	SkippedSpans   uint64
 }
 
 type MigrateState struct {
@@ -273,7 +274,7 @@ func printStatsLastReport(log *log.Logger, what string, c *client.Client, stats 
 	overallMBs := 1000.0 * overallMB / float64(timeSinceStart.Milliseconds())
 	recentMB := float64(stats.MigratedBytes-timeStats.lastReportBytes) / 1e6
 	recentMBs := 1000.0 * recentMB / float64(timeSinceLastReport.Milliseconds())
-	log.RaiseNC(progressReportAlert, "%s %0.2fMB in %v blocks in %v files, at %.2fMB/s (recent), %0.2fMB/s (overall)", what, overallMB, stats.MigratedBlocks, stats.MigratedFiles, recentMBs, overallMBs)
+	log.RaiseNC(progressReportAlert, "%s %0.2fMB in %v blocks in %v files, at %.2fMB/s (recent), %0.2fMB/s (overall), %v spans of transient files left for later", what, overallMB, stats.MigratedBlocks, stats.MigratedFiles, recentMBs, overallMBs, atomic.LoadUint64(&stats.SkippedSpans))
 	timeStats.lastReportAt = now
 	timeStats.lastReportBytes = stats.MigratedBytes
 }
@@ -513,10 +514,11 @@ func rebuildDecommissionedBlocks(
 		if err := c.ShardRequest(log, fileId.Shard(), &req, &resp); err != nil {
 			return err
 		}
-		for _, span := range resp.Spans {
+		for spanIx, span := range resp.Spans {
 			if span.Header.IsInline {
 				continue
 			}
+			checkDeadline := resp.NextOffset == 0 && spanIx == len(resp.Spans)-1
 			locations := span.Body.(*msgs.FetchedLocations).Locations
 			for locIx := range locations {
 				blocks := &locations[locIx]
@@ -536,6 +538,15 @@ func rebuildDecommissionedBlocks(
 					}
 					if !selected {
 						continue
+					}
+					if checkDeadline {
+						checkDeadline = false
+						if transientBeforeDeadline(log, c, fileId) {
+							log.Debug("not replacing blocks in the last span of transient file %v before its deadline", fileId)
+							atomic.AddUint64(&stats.SkippedSpans, 1)
+							// This is the final span of the final page.
+							return nil
+						}
 					}
 					if blacklist == nil {
 						for _, sibling := range blocks.Blocks {
@@ -578,6 +589,24 @@ func rebuildDecommissionedBlocks(
 		}
 		req.ByteOffset = resp.NextOffset
 	}
+}
+
+// Whether the file is transient and before its deadline. REPLACE_BLOCKS then
+// refuses its last span if the span is dirty, which fails the whole request
+// in apply. We can't see the span's state, so a clean last span of a file
+// still being written is left for a later scan too.
+func transientBeforeDeadline(log *log.Logger, c *client.Client, fileId msgs.InodeId) bool {
+	// A lookup by id, which doesn't find the linked files that are most of
+	// what we see.
+	if err := c.ShardRequest(log, fileId.Shard(), &msgs.StatTransientFileReq{Id: fileId}, &msgs.StatTransientFileResp{}); err != nil {
+		// linked, gone, or we can't tell: try the span as before
+		return false
+	}
+	visit := msgs.VisitTransientFilesResp{}
+	if err := c.ShardRequest(log, fileId.Shard(), &msgs.VisitTransientFilesReq{BeginId: fileId}, &visit); err != nil {
+		return false
+	}
+	return len(visit.Files) > 0 && visit.Files[0].Id == fileId && msgs.Now() <= visit.Files[0].DeadlineTime
 }
 
 // Locations only have to agree on the span's size and CRC. Block i of another

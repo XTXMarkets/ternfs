@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +89,10 @@ type replaceFixture struct {
 	blockService  map[msgs.BlockId]msgs.BlockServiceId
 	// what STAT_FILE and STAT_TRANSIENT_FILE return, files are live by default
 	statFileErr, statTransientFileErr msgs.TernError
+	// transient file deadlines; STAT_FILE doesn't find these files
+	transient map[msgs.InodeId]msgs.TernTime
+	// the files each lookup was sent for
+	lookups map[msgs.ShardMessageKind][]msgs.InodeId
 	// what REPLACE_BLOCKS returns
 	replaceErr func(req *msgs.ReplaceBlocksReq) msgs.TernError
 	// how many REPLACE_BLOCKS replies to drop after handling the request
@@ -136,6 +141,7 @@ func newReplaceFixture(t *testing.T) *replaceFixture {
 		blocks:       map[msgs.BlockId][]byte{},
 		blockService: map[msgs.BlockId]msgs.BlockServiceId{},
 		written:      map[msgs.BlockId][]byte{},
+		lookups:      map[msgs.ShardMessageKind][]msgs.InodeId{},
 		nextBlockId:  1 << 40,
 	}
 	logs, err := os.Create(path.Join(t.TempDir(), "log"))
@@ -376,9 +382,31 @@ func (f *replaceFixture) shardRequest(kind msgs.ShardMessageKind, body []byte) (
 		}
 		return spans, 0
 	case msgs.STAT_FILE:
+		id := unpack[msgs.StatFileReq](body).Id
+		f.lookups[kind] = append(f.lookups[kind], id)
+		if _, ok := f.transient[id]; ok {
+			return nil, msgs.FILE_NOT_FOUND
+		}
 		return &msgs.StatFileResp{}, f.statFileErr
 	case msgs.STAT_TRANSIENT_FILE:
+		id := unpack[msgs.StatTransientFileReq](body).Id
+		f.lookups[kind] = append(f.lookups[kind], id)
+		if _, ok := f.transient[id]; ok {
+			return &msgs.StatTransientFileResp{}, 0
+		}
+		if f.statFileErr == 0 {
+			// a live file isn't transient
+			return nil, msgs.FILE_NOT_FOUND
+		}
 		return &msgs.StatTransientFileResp{}, f.statTransientFileErr
+	case msgs.VISIT_TRANSIENT_FILES:
+		req := unpack[msgs.VisitTransientFilesReq](body)
+		f.lookups[kind] = append(f.lookups[kind], req.BeginId)
+		resp := &msgs.VisitTransientFilesResp{}
+		if deadline, ok := f.transient[req.BeginId]; ok {
+			resp.Files = append(resp.Files, msgs.TransientFile{Id: req.BeginId, DeadlineTime: deadline})
+		}
+		return resp, 0
 	case msgs.CONSTRUCT_FILE:
 		id := msgs.MakeInodeId(msgs.FILE, 0, uint64(1000+len(f.scratchFiles)))
 		f.scratchFiles = append(f.scratchFiles, id)
@@ -734,6 +762,56 @@ func TestReplaceBatchesAcrossFiles(t *testing.T) {
 	}
 }
 
+// Leave the active transient's last span for later. Only files whose last
+// span needs replacement are looked up, and only transient files need a visit.
+func TestReplaceSkipsLastSpanOfTransientFile(t *testing.T) {
+	if runInChildProcess(t) {
+		return
+	}
+	f := newReplaceFixture(t)
+	early := f.addFile(1)
+	f.addFile(1)
+	spans := f.files[1]
+	spans.BlockServices[len(spans.BlockServices)-1].Flags = 0
+	live := f.addFile(2)
+	first, last := f.addFile(3), f.addFile(3)
+	f.transient = map[msgs.InodeId]msgs.TernTime{3: msgs.MakeTernTime(time.Now().Add(time.Hour))}
+	f.addBlockService(0)
+	f.start()
+	scratchFile := scratch.NewScratchFile(f.log, f.client, 0, "test")
+	defer scratchFile.Close()
+
+	stats := f.replace(scratchFile, 1, 2, 3)
+	f.checkStats(stats, 3, 3)
+	if stats.SkippedSpans != 1 {
+		t.Errorf("skipped %v spans, expected 1", stats.SkippedSpans)
+	}
+	f.mu.Lock()
+	f.checkReplaced(f.replaced, early, live, first)
+	if len(f.replaced) != 1 || len(f.scrapped) != 0 {
+		t.Errorf("sent %v requests and scrapped %v, expected one batch and nothing scrapped", len(f.replaced), f.scrapped)
+	}
+	expected := map[msgs.ShardMessageKind][]msgs.InodeId{
+		msgs.STAT_TRANSIENT_FILE:   {2, 3},
+		msgs.VISIT_TRANSIENT_FILES: {3},
+	}
+	if !reflect.DeepEqual(f.lookups, expected) {
+		t.Errorf("looked up %v, expected %v", f.lookups, expected)
+	}
+	f.replaced = nil
+	f.transient[3] = msgs.MakeTernTime(time.Now().Add(-time.Second))
+	f.mu.Unlock()
+
+	stats = f.replace(scratchFile, 3)
+	f.checkStats(stats, 2, 1)
+	if stats.SkippedSpans != 0 {
+		t.Errorf("skipped %v expired spans", stats.SkippedSpans)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkReplaced(f.replaced, first, last)
+}
+
 // One block the shard won't take fails its whole batch, and the scratch file
 // is scrapped. Each file in the batch is then rebuilt and sent again on its
 // own, so only the file with that block is left behind.
@@ -840,6 +918,29 @@ func TestReplaceGroupsQueuedFilesByShard(t *testing.T) {
 	for i := 1; i < len(left); i++ {
 		if left[i].errorCount > left[i-1].errorCount {
 			t.Errorf("popped %v after %v", left[i], left[i-1])
+		}
+	}
+}
+
+func TestMigratorFirstScanDelay(t *testing.T) {
+	logger := log.NewLogger(os.Stderr, &log.LoggerOptions{Level: log.ERROR})
+	m := Migrator(logger, nil, &MigratorOptions{FirstScanDelay: time.Hour})
+	bs := msgs.BlockService{Id: 1}
+	for _, ready := range []bool{false, true} {
+		wantQueued := 0
+		if ready {
+			m.scheduledBlockServices[bs.Id].scheduledAt = time.Now().Add(-2 * time.Hour)
+			wantQueued = 1
+		}
+		m.UpdateScheduled([]msgs.BlockServiceId{bs.Id})
+		// Files found through another block service must also respect the delay.
+		if selected, err := m.isScheduled(&bs, 0, nil); err != nil || selected != ready {
+			t.Errorf("ready=%v: selected=%v, err=%v", ready, selected, err)
+		}
+		for shard, queue := range m.fileFetchers {
+			if len(queue) != wantQueued {
+				t.Fatalf("ready=%v: shard %v has %v scans queued, expected %v", ready, shard, len(queue), wantQueued)
+			}
 		}
 	}
 }
