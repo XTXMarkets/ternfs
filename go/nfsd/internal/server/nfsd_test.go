@@ -4994,10 +4994,21 @@ func openExclusiveFile(
 	owner string, filename string, verifier [8]byte,
 ) (status uint32, stateid [16]byte, fh []byte, rflags uint32) {
 	t.Helper()
+	return openExclusiveFileWith(t, conn, xid, clientid, owner, filename,
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.EXCLUSIVE4, verifier)
+}
+
+// openExclusiveFileWith is openExclusiveFile with the share access and the
+// create mode, EXCLUSIVE4 or EXCLUSIVE4_1 with no attributes.
+func openExclusiveFileWith(
+	t *testing.T, conn net.Conn, xid *uint32, clientid uint64,
+	owner string, filename string, access uint32, mode uint32, verifier [8]byte,
+) (status uint32, stateid [16]byte, fh []byte, rflags uint32) {
+	t.Helper()
 	res := sendCompound(t, conn, *xid, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Putrootfh()
 		ow := w.AppendArgarray_Open()
-		ow.SetShareAccess(nfs4.OPEN4_SHARE_ACCESS_BOTH)
+		ow.SetShareAccess(access)
 		ow.SetShareDeny(nfs4.OPEN4_SHARE_DENY_NONE)
 		ownerW := ow.StartOwner()
 		ownerW = ownerW.SetClientid(clientid)
@@ -5005,9 +5016,16 @@ func openExclusiveFile(
 		buf := ownerW.Finish()
 		ow.Resume(buf)
 		chw := ow.SetOpenhow_Create()
-		verf := chw.SetValue_Exclusive4()
-		for i := range verifier {
-			verf.SetData(i, verifier[i])
+		switch mode {
+		case nfs4.EXCLUSIVE4:
+			setVerifier(chw.SetValue_Exclusive4(), verifier)
+		case nfs4.EXCLUSIVE4_1:
+			cw := chw.SetValue_Exclusive41()
+			setVerifier(cw.CvaVerf(), verifier)
+			cw.Resume(finishTestFattr(cw.StartCvaAttrs(), attrMask{}, nil))
+			chw.Resume(cw.Finish())
+		default:
+			t.Fatalf("create mode %d is not exclusive", mode)
 		}
 		buf = chw.Finish()
 		ow.Resume(buf)

@@ -268,9 +268,7 @@ cannot, which is why such clients mount with `lookupcache=none`.
 
 A writer whose client's lease expires is retired with its data in place,
 including one that acknowledged nothing, and is kept until recovered or
-removed by an administrator. An `EXCLUSIVE4` create retried
-by the same client boot after its lease expired gets `NFS4ERR_EXIST`
-instead of adopting its retired staging.
+removed by an administrator.
 
 ### DESTROY_CLIENTID after a restart
 

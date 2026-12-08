@@ -355,13 +355,19 @@ func (s *Server) exclusiveStagingTarget(
 	verifier [8]byte,
 ) (vfs.InodeID, staging.Meta, bool) {
 	for id, meta := range s.stagingStore.FindTargets(dirID, name) {
-		// Another publication at this name invalidates the old create verifier.
-		if meta.BaseID == publishedID &&
-			meta.Exclusive && meta.Verifier == verifier &&
+		if exclusiveRetry(meta, publishedID, verifier) &&
 			meta.ClientID == owner.ClientID &&
 			meta.OwnerKnown && meta.OpenOwner == owner.Owner {
 			return id, meta, true
 		}
 	}
 	return 0, staging.Meta{}, false
+}
+
+// exclusiveRetry reports whether meta is the staging of an exclusive create
+// with verifier whose placeholder is still publishedID, the inode at the
+// name.
+func exclusiveRetry(meta staging.Meta, publishedID vfs.InodeID, verifier [8]byte) bool {
+	// Another publication at this name invalidates the old create verifier.
+	return meta.BaseID == publishedID && meta.Exclusive && meta.Verifier == verifier
 }

@@ -7,6 +7,7 @@ package server
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -160,6 +161,10 @@ func TestExclusiveCreateRecovery(t *testing.T) {
 	if status != nfs4.NFS4ERR_EXIST {
 		t.Fatalf("changed verifier after restart: %s", nfs4.Nfsstat4Name(status))
 	}
+	status, _, _, _ = openExclusiveFile(t, conn, &xid, clientID, "other-owner", "file", verifier)
+	if status != nfs4.NFS4ERR_EXIST {
+		t.Fatalf("another owner reused verifier after restart: %s", nfs4.Nfsstat4Name(status))
+	}
 	status, state, restoredFH, flags := openExclusiveFile(t, conn, &xid, clientID, "owner", "file", verifier)
 	if status != nfs4.NFS4_OK || !bytes.Equal(restoredFH, fh) {
 		t.Fatalf("recovery: %s, fh=%x, want %x", nfs4.Nfsstat4Name(status), restoredFH, fh)
@@ -243,5 +248,291 @@ func TestExclusiveSetattr(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "file")); err != nil || string(data) != "payl" {
 		t.Fatalf("published bytes=%q, %v", data, err)
+	}
+}
+
+func TestExclusiveCreateRetryAfterLeaseExpiry(t *testing.T) {
+	for _, write := range []bool{false, true} {
+		for _, order := range []struct {
+			name                string
+			restart, sweepFirst bool
+		}{
+			{"same-server/sweep-before-register", false, true},
+			{"same-server/sweep-after-adoption", false, false},
+			{"restart/sweep-before-register", true, true},
+		} {
+			t.Run(map[bool]string{false: "no-write", true: "stable-write"}[write]+"/"+order.name, func(t *testing.T) {
+				fs := vfs.NewLocalTernVFS(t.TempDir())
+				stagingDir := t.TempDir()
+				store, err := staging.NewLocalStore(stagingDir, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv, err := NewServer(fs, store, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				addr, cleanup := serveTestServer(t, srv)
+				defer func() { cleanup() }()
+				conn := dial(t, addr)
+				defer func() { conn.Close() }()
+				xid := uint32(1)
+				clientID := setupClient(t, conn, &xid)
+				oldIncarnation := incarnationForTest(t, srv, clientID)
+				verifier := [8]byte{4, 3, 2, 1}
+				status, state, fh, _ := openExclusiveFile(t, conn, &xid, clientID, "owner", "file", verifier)
+				if status != nfs4.NFS4_OK {
+					t.Fatal(nfs4.Nfsstat4Name(status))
+				}
+				if write {
+					writeFileAt(t, conn, &xid, fh, state, 0, []byte("checkpoint"))
+				}
+				id := stagingIDForTest(t, store, state)
+				awaitRequestHoldsReleased(t, srv)
+				now := time.Now().Add(2 * leaseTime)
+				srv.SetClock(func() time.Time { return now })
+				if order.sweepFirst {
+					srv.runLeaseSweep()
+					assertRetiredStaging(t, store, id)
+				} else {
+					// The lease gate expires the incarnation and leaves its
+					// opens and staging to the sweeper, as for a request
+					// that holds a pathname lock.
+					if expired, err := srv.decideExpired(oldIncarnation, false); err != nil || !expired {
+						t.Fatalf("lapsed lease: expired=%v, err=%v", expired, err)
+					}
+				}
+				if order.restart {
+					conn.Close()
+					cleanup()
+					staging.CloseFiles(t, store)
+					store, err = staging.NewLocalStore(stagingDir, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					srv, err = NewServer(fs, store, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					srv.SetClock(func() time.Time { return now })
+					addr, cleanup = serveTestServer(t, srv)
+					conn = dial(t, addr)
+				}
+				assertBound := func(what string, client uint64, retired bool) {
+					t.Helper()
+					meta, ok := store.GetMeta(id)
+					if !ok || meta.ClientID != client || meta.Retired != retired {
+						t.Fatalf("%s: staging %+v, ok=%v, want clientid %d, retired %v",
+							what, meta, ok, client, retired)
+					}
+				}
+				newClient := setupClient(t, conn, &xid)
+				newIncarnation := incarnationForTest(t, srv, newClient)
+				if newIncarnation == oldIncarnation {
+					t.Fatal("expired lease reused its old incarnation")
+				}
+				assertBound("registration", oldIncarnation, order.sweepFirst)
+				for _, retry := range []struct {
+					owner    string
+					verifier [8]byte
+				}{{"owner", [8]byte{9}}, {"other-owner", verifier}} {
+					status, _, _, _ = openExclusiveFile(t, conn, &xid, newClient, retry.owner, "file", retry.verifier)
+					if status != nfs4.NFS4ERR_EXIST {
+						t.Fatalf("retry by %s with verifier %x: %s",
+							retry.owner, retry.verifier, nfs4.Nfsstat4Name(status))
+					}
+					assertBound("rejected retry", oldIncarnation, order.sweepFirst)
+				}
+				status, adopted, adoptedFH, _ := openExclusiveFile(t, conn, &xid, newClient, "owner", "file", verifier)
+				if status != nfs4.NFS4_OK {
+					t.Fatalf("retry after expiry: %s", nfs4.Nfsstat4Name(status))
+				}
+				if !bytes.Equal(adoptedFH, fh) {
+					t.Fatal("retry changed the create's filehandle")
+				}
+				if len(store.Entries()) != 1 || stagingIDForTest(t, store, adopted) != id {
+					t.Fatal("retry did not adopt the create's staging")
+				}
+				assertBound("adoption", newIncarnation, false)
+				if !order.sweepFirst {
+					// The sweep expires the old incarnation's open of the
+					// staging, which no longer owns it.
+					if len(srv.opens.ClientStates(oldIncarnation)) == 0 {
+						t.Fatal("old incarnation's open was expired before the sweep")
+					}
+					srv.runLeaseSweep()
+					if len(srv.opens.ClientStates(oldIncarnation)) != 0 {
+						t.Fatal("sweep kept the old incarnation's open")
+					}
+					assertBound("sweep after adoption", newIncarnation, false)
+				}
+				want := "checkpoint"
+				if write {
+					if got, _ := readFileData(t, conn, &xid, adoptedFH, 0, 32); string(got) != want {
+						t.Fatalf("retry lost acknowledged data: %q", got)
+					}
+				} else {
+					want = "payload"
+					writeFileAt(t, conn, &xid, adoptedFH, adopted, 0, []byte(want))
+				}
+				closeFile(t, conn, &xid, adoptedFH, adopted)
+				if len(store.Entries()) != 0 {
+					t.Fatal("CLOSE left staging")
+				}
+				if got, _ := readFileData(t, conn, &xid, lookupFH(t, conn, &xid, "file"), 0, 32); string(got) != want {
+					t.Fatalf("published data = %q, want %q", got, want)
+				}
+				status, _, _, _ = openExclusiveFile(t, conn, &xid, newClient, "owner", "file", verifier)
+				if status != nfs4.NFS4ERR_EXIST {
+					t.Fatalf("retry after CLOSE: %s", nfs4.Nfsstat4Name(status))
+				}
+			})
+		}
+	}
+}
+
+// expireExclusiveCreate creates "file" as "owner" of a new "test-client"
+// with access and an exclusive create mode, then lets the lease expire and
+// sweeps, which retires the create's staging. It returns the expired
+// incarnation, the staging inode and the filehandle.
+func expireExclusiveCreate(
+	t *testing.T, srv *Server, conn net.Conn, xid *uint32,
+	access uint32, mode uint32, verifier [8]byte,
+) (uint64, vfs.InodeID, []byte) {
+	t.Helper()
+	clientID := setupClient(t, conn, xid)
+	incarnation := incarnationForTest(t, srv, clientID)
+	status, state, fh, _ := openExclusiveFileWith(t, conn, xid, clientID, "owner", "file",
+		access, mode, verifier)
+	if status != nfs4.NFS4_OK {
+		t.Fatal(nfs4.Nfsstat4Name(status))
+	}
+	id := stagingIDForTest(t, srv.stagingStore, state)
+	awaitRequestHoldsReleased(t, srv)
+	now := time.Now().Add(2 * leaseTime)
+	srv.SetClock(func() time.Time { return now })
+	srv.runLeaseSweep()
+	assertRetiredStaging(t, srv.stagingStore, id)
+	return incarnation, id, fh
+}
+
+func TestExclusiveRetryAfterExpiryNeedsSameBoot(t *testing.T) {
+	srv, addr, cleanup := startTestServerWithServer(t, t.TempDir())
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	verifier := [8]byte{5}
+	oldClient, id, _ := expireExclusiveCreate(t, srv, conn, &xid,
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.EXCLUSIVE4, verifier)
+	rebooted := setupClientAs(t, conn, &xid, "test-client", [8]byte{1})
+	status, _, _, _ := openExclusiveFile(t, conn, &xid, rebooted, "owner", "file", verifier)
+	if status != nfs4.NFS4ERR_EXIST {
+		t.Fatalf("retry from another boot: %s", nfs4.Nfsstat4Name(status))
+	}
+	if meta, ok := srv.stagingStore.GetMeta(id); !ok || meta.ClientID != oldClient || !meta.Retired {
+		t.Fatalf("another boot's retry changed the create's staging: %+v, ok=%v", meta, ok)
+	}
+}
+
+func TestExclusiveRetryAfterExpiryDoesNotFollowReplacement(t *testing.T) {
+	srv, addr, cleanup := startTestServerWithServer(t, t.TempDir())
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	verifier := [8]byte{6}
+	oldClient, id, _ := expireExclusiveCreate(t, srv, conn, &xid,
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.EXCLUSIVE4, verifier)
+	otherConn := dial(t, addr)
+	defer otherConn.Close()
+	otherID := setupClientAs(t, otherConn, &xid, "replacement-client", [8]byte{2})
+	status, other, otherFH, _ := openFileForOwner(t, otherConn, &xid, otherID, "replacement", "file",
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, false, false)
+	if status != nfs4.NFS4_OK {
+		t.Fatal(nfs4.Nfsstat4Name(status))
+	}
+	writeFileAt(t, otherConn, &xid, otherFH, other, 0, []byte("replacement"))
+	closeFile(t, otherConn, &xid, otherFH, other)
+	newClient := setupClient(t, conn, &xid)
+	status, _, _, _ = openExclusiveFile(t, conn, &xid, newClient, "owner", "file", verifier)
+	if status != nfs4.NFS4ERR_EXIST {
+		t.Fatalf("verifier matched a replacement: %s", nfs4.Nfsstat4Name(status))
+	}
+	if meta, ok := srv.stagingStore.GetMeta(id); !ok || meta.ClientID != oldClient || !meta.Retired {
+		t.Fatalf("retry over a replacement changed the create's staging: %+v, ok=%v", meta, ok)
+	}
+	if data, _ := readFileData(t, conn, &xid, lookupFH(t, conn, &xid, "file"), 0, 1024); string(data) != "replacement" {
+		t.Fatalf("retry altered the replacement: %q", data)
+	}
+}
+
+func TestExclusive41RetryAfterLeaseExpiry(t *testing.T) {
+	srv, addr, cleanup := startTestServerWithServer(t, t.TempDir())
+	defer cleanup()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	verifier := [8]byte{7, 7}
+	_, id, fh := expireExclusiveCreate(t, srv, conn, &xid,
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.EXCLUSIVE4_1, verifier)
+	newClient := setupClient(t, conn, &xid)
+	status, adopted, adoptedFH, _ := openExclusiveFileWith(t, conn, &xid, newClient, "owner", "file",
+		nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.EXCLUSIVE4_1, verifier)
+	if status != nfs4.NFS4_OK || !bytes.Equal(adoptedFH, fh) {
+		t.Fatalf("retry after expiry: %s", nfs4.Nfsstat4Name(status))
+	}
+	meta, ok := srv.stagingStore.GetMeta(id)
+	if !ok || meta.ClientID != incarnationForTest(t, srv, newClient) || meta.Retired ||
+		len(srv.stagingStore.Entries()) != 1 || stagingIDForTest(t, srv.stagingStore, adopted) != id {
+		t.Fatalf("retry did not adopt the create's staging: %+v, ok=%v", meta, ok)
+	}
+	writeFileAt(t, conn, &xid, adoptedFH, adopted, 0, []byte("payload"))
+	closeFile(t, conn, &xid, adoptedFH, adopted)
+	if data, _ := readFileData(t, conn, &xid, lookupFH(t, conn, &xid, "file"), 0, 1024); string(data) != "payload" {
+		t.Fatalf("published data = %q", data)
+	}
+}
+
+func TestExclusiveRetryAfterExpiryMatchesAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		create, retry uint32
+	}{
+		{"read-only", nfs4.OPEN4_SHARE_ACCESS_READ, nfs4.OPEN4_SHARE_ACCESS_BOTH},
+		{"writable", nfs4.OPEN4_SHARE_ACCESS_BOTH, nfs4.OPEN4_SHARE_ACCESS_READ},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, addr, cleanup := startTestServerWithServer(t, t.TempDir())
+			defer cleanup()
+			conn := dial(t, addr)
+			defer conn.Close()
+			xid := uint32(1)
+			verifier := [8]byte{8}
+			oldClient, id, fh := expireExclusiveCreate(t, srv, conn, &xid,
+				tc.create, nfs4.EXCLUSIVE4, verifier)
+			newClient := setupClient(t, conn, &xid)
+			status, _, _, _ := openExclusiveFileWith(t, conn, &xid, newClient, "owner", "file",
+				tc.retry, nfs4.EXCLUSIVE4, verifier)
+			if status != nfs4.NFS4ERR_EXIST {
+				t.Fatalf("retry with another read-only flag: %s", nfs4.Nfsstat4Name(status))
+			}
+			if meta, ok := srv.stagingStore.GetMeta(id); !ok || meta.ClientID != oldClient || !meta.Retired {
+				t.Fatalf("rejected retry changed the create's staging: %+v, ok=%v", meta, ok)
+			}
+			status, adopted, adoptedFH, _ := openExclusiveFileWith(t, conn, &xid, newClient, "owner", "file",
+				tc.create, nfs4.EXCLUSIVE4, verifier)
+			if status != nfs4.NFS4_OK || !bytes.Equal(adoptedFH, fh) {
+				t.Fatalf("retry with the same access: %s", nfs4.Nfsstat4Name(status))
+			}
+			if meta, ok := srv.stagingStore.GetMeta(id); !ok ||
+				meta.ClientID != incarnationForTest(t, srv, newClient) || meta.Retired {
+				t.Fatalf("retry did not adopt the create's staging: %+v, ok=%v", meta, ok)
+			}
+			closeFile(t, conn, &xid, adoptedFH, adopted)
+			if len(srv.stagingStore.Entries()) != 0 {
+				t.Fatal("CLOSE left staging")
+			}
+		})
 	}
 }

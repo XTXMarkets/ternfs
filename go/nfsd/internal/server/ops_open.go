@@ -1156,11 +1156,19 @@ func (s *Server) openRetry(args nfs4.OPEN4args, st *compoundState, w *nfs4.COMPO
 				stagingID, meta, found := s.exclusiveStagingTarget(
 					dirID, fileName, id, ownerKey, *exclusiveVerifier,
 				)
-				if !found || meta.ReadOnly != (access&nfs4.OPEN4_SHARE_ACCESS_WRITE == 0) {
+				if !found && hasRecoveredStaging &&
+					recoveredStagingMeta.ClientID != clientID &&
+					exclusiveRetry(recoveredStagingMeta, id, *exclusiveVerifier) {
+					// Another incarnation of this client boot, whose lease
+					// expired, retries its create. recoveredStagingTarget
+					// checked the owner, recovery key, read-only flag and
+					// expiry.
+					adoptRecoveredStaging()
+					stagingID, meta = recoveredStagingID, recoveredStagingMeta
+				} else if !found || meta.ReadOnly != (access&nfs4.OPEN4_SHARE_ACCESS_WRITE == 0) {
 					return fail(nfs4.NFS4ERR_EXIST)
-				}
-				existing, local := s.opens.ExistingOpen(ownerKey, publishedID)
-				if local && existing.ID == meta.NFSStateID {
+				} else if existing, local := s.opens.ExistingOpen(ownerKey, publishedID); local &&
+					existing.ID == meta.NFSStateID {
 					nfsSID = existing.ID
 					reusedStaging, staged = true, true
 				} else if s.opens.CanRecover(meta.NFSStateID) {

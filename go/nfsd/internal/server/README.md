@@ -664,14 +664,17 @@ An EXCLUSIVE4 or EXCLUSIVE4_1 OPEN of a missing name creates it, recording
 the verifier in staging. EXCLUSIVE4_1 sets no attributes; its attribute set
 is empty. A retry at a name that exists reuses the staging only if its base
 is the inode now at the name, it is exclusive with the same verifier, and
-it belongs to the same client and open-owner, with the same read-only
-access. It must also be this process's live open with the same stateid, or
-a writer an earlier process left. Otherwise the retry gets `NFS4ERR_EXIST`.
-A publication at the name since then invalidates the verifier. The verifier
+it has the same open-owner and the same read-only flag. The staging must
+also belong either to the same incarnation, as this process's live open
+with the same stateid or a writer an earlier process left, or to another
+incarnation of the same client boot whose lease expired. For another
+incarnation, the recovery key and the expiry are checked as for a
+[reopen by pathname](#writer-recovery-mechanics). Otherwise the retry gets
+`NFS4ERR_EXIST`, except that more than one eligible recovery candidate at
+the name gets `NFS4ERR_EXPIRED`, as for any reopen by pathname. A
+publication at the name since then invalidates the verifier. The verifier
 is checked only within one process; it is not a reservation across hosts.
-A retry by the same client boot after its lease expired gets
-`NFS4ERR_EXIST`; see
-[Lease expiry leaves retired staging](../../DEPLOYMENT.md#lease-expiry-leaves-retired-staging).
+It lives in staging, so a retry after CLOSE gets `NFS4ERR_EXIST`.
 
 ## Publication alias log
 
