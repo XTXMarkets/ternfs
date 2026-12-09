@@ -76,7 +76,7 @@ func NewCollect() Command {
 					}
 					var localStats cleanup.CollectDirectoriesStats
 					if err := cleanup.CollectDirectory(l, runtime.getClient(), dirInfoCache, &localStats, id, *collectDirMinEdgeAge, forcePolicy); err != nil {
-						print(fmt.Errorf("could not collect %v, err: %v", id, err))
+						l.ErrorNoAlert("could not collect %v, err: %v", id, err)
 					} else {
 						atomic.AddUint64(&stats.VisitedDirectories, localStats.VisitedDirectories)
 						atomic.AddUint64(&stats.VisitedEdges, localStats.VisitedEdges)
