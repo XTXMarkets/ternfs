@@ -21,7 +21,8 @@ func errIsTolerable(c *client.Client, bsId msgs.BlockServiceId, err error) bool 
 	if err == nil {
 		return false
 	}
-	if os.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
+	// msgs.TIMEOUT is the block service shedding load, not a fault.
+	if os.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, msgs.TIMEOUT) {
 		return true
 	}
 	if errors.Is(err, syscall.ECONNRESET) ||

@@ -850,8 +850,13 @@ func (proc *blocksProcessor) processResponses(log *log.Logger) {
 			continue
 		}
 		log.Debug("reading block response %T for req %+v from %v->%v", resp.resp.resp, resp.resp.req, connr.LocalAddr(), connr.RemoteAddr())
-		// the responsibility for cleaning up the connection is always in the request processor
+		// On a partial or timed-out read the stream is desynced: a late response would be
+		// read as the reply to the next request (e.g. a stale erase proof), so close the conn.
+		// The request processor notices the closed conn and reconnects.
 		if err := readBlocksResponse(log, connr, resp.resp.resp); err != nil {
+			if _, isTernErr := err.(msgs.TernError); !isTernErr {
+				connr.Close()
+			}
 			resp.resp.done(log, &proc.addr1, &proc.addr2, resp.resp.extra, err)
 			continue
 		}
@@ -866,6 +871,7 @@ func (proc *blocksProcessor) processResponses(log *log.Logger) {
 					log.Debug("read %v bytes rather than %v when reading block %v from %v->%v, returning unexpected EOF", read, toRead, req.BlockId, connr.LocalAddr(), connr.RemoteAddr())
 					err = io.ErrUnexpectedEOF
 				}
+				connr.Close()
 				resp.resp.done(log, &proc.addr1, &proc.addr2, resp.resp.extra, err)
 				continue
 			}
