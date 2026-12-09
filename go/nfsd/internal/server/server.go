@@ -70,6 +70,8 @@ type Server struct {
 	writeVerifier      [8]byte       // random per server instance, changes on restart
 	idleTimeout        time.Duration // timeout reading the next request
 	writeTimeout       time.Duration // timeout writing one reply
+	cbTimeout          time.Duration // timeout waiting for a callback's reply
+	cbDelayBackoff     time.Duration // first wait after a CB_SEQUENCE DELAY, doubling
 	MaxInFlightPerConn int
 	log                *slog.Logger
 	startedAt          time.Time
@@ -177,6 +179,8 @@ func NewServer(fs vfs.TernVFS, stagingStore staging.Store, logger *slog.Logger) 
 		writeVerifier:      verf,
 		idleTimeout:        5 * time.Minute,
 		writeTimeout:       5 * time.Minute,
+		cbTimeout:          10 * time.Second,
+		cbDelayBackoff:     100 * time.Millisecond,
 		MaxInFlightPerConn: DefaultMaxInFlightPerConn,
 		log:                logger,
 		hydrationSlots:     make(chan struct{}, maxConcurrentHydrations),
