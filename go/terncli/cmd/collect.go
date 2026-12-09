@@ -6,6 +6,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/cleanup"
@@ -76,7 +77,12 @@ func NewCollect() Command {
 					}
 					var localStats cleanup.CollectDirectoriesStats
 					if err := cleanup.CollectDirectory(l, runtime.getClient(), dirInfoCache, &localStats, id, *collectDirMinEdgeAge, forcePolicy); err != nil {
-						l.ErrorNoAlert("could not collect %v, err: %v", id, err)
+						// snapshot edges can outlive the directory they point to
+						if errors.Is(err, msgs.DIRECTORY_NOT_FOUND) {
+							l.Debug("skipping %v, already gone", id)
+						} else {
+							l.ErrorNoAlert("could not collect %v, err: %v", id, err)
+						}
 					} else {
 						atomic.AddUint64(&stats.VisitedDirectories, localStats.VisitedDirectories)
 						atomic.AddUint64(&stats.VisitedEdges, localStats.VisitedEdges)
