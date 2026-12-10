@@ -9,6 +9,7 @@ import (
 	"errors"
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/msgs"
+	"io"
 	"net"
 	"os"
 	"syscall"
@@ -28,7 +29,11 @@ func errIsTolerable(c *client.Client, bsId msgs.BlockServiceId, err error) bool 
 	if errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.EADDRINUSE) {
+		errors.Is(err, syscall.EADDRINUSE) ||
+		// dropped conn: every request queued on it fails with one of these
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) {
 		return true
 	}
 	var ne net.Error
