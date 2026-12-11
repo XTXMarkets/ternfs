@@ -26,10 +26,8 @@ inline rocksdb::Slice registryMetadataKey(const RegistryMetadataKey* k) {
 }
 
 static inline LogIdx readLastAppliedLogEntry(rocksdb::DB* db, rocksdb::ColumnFamilyHandle* cf) {
-    std::string value;
-    ROCKS_DB_CHECKED(db->Get({}, cf,
-        registryMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY), &value));
-    return LogIdx(ExternalValue<U64Value>(value)().u64());
+    auto value = DbGetExisting<U64Value>(db, {}, cf, registryMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY));
+    return LogIdx(value.u64());
 }
 
 static inline void writeLastAppliedLogEntry(rocksdb::WriteBatch& batch, rocksdb::ColumnFamilyHandle* cf, LogIdx lastAppliedLogEntry) {
