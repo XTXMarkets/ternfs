@@ -35,6 +35,7 @@
 #include "Crypto.hpp"
 #include "Env.hpp"
 #include "Exception.hpp"
+#include "Expected.hpp"
 #include "Protocol.hpp"
 #include "Random.hpp"
 #include "RocksDBUtils.hpp"
@@ -648,18 +649,15 @@ struct ShardDBImpl {
     }
 
     TernError _lookup(const rocksdb::ReadOptions& options, const LookupReq& req, LookupResp& resp) {
-        uint64_t nameHash;
-        {
-            TernError err = _getDirectoryAndHash(options, req.dirId, false, req.name.ref(), nameHash);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto nameHash = _getDirectoryAndHash(options, req.dirId, false, req.name.ref());
+        if (!nameHash) {
+            return nameHash.error();
         }
 
         {
             StaticValue<EdgeKey> reqKey;
             reqKey().setDirIdWithCurrent(req.dirId, true); // current=true
-            reqKey().setNameHash(nameHash);
+            reqKey().setNameHash(*nameHash);
             reqKey().setName(req.name.ref());
             std::string edgeValue;
             auto status = _db->Get(options, _edgesCf, reqKey.toSlice(), &edgeValue);
@@ -2014,15 +2012,15 @@ struct ShardDBImpl {
             if (err == TernError::FILE_NOT_FOUND) {
                 // Check if the file has already been linked to simplify the life of retrying
                 // clients.
-                uint64_t nameHash;
                 // Return original error if the dir doens't exist, since this is some recovery mechanism anyway
-                if (_getDirectoryAndHash({}, entry.ownerId, false /*allowSnapshot*/, entry.name.ref(), nameHash) != TernError::NO_ERROR) {
+                auto nameHash = _getDirectoryAndHash({}, entry.ownerId, false /*allowSnapshot*/, entry.name.ref());
+                if (!nameHash) {
                     LOG_DEBUG(_env, "could not find directory after FILE_NOT_FOUND for link file");
                     return err;
                 }
                 StaticValue<EdgeKey> edgeKey;
                 edgeKey().setDirIdWithCurrent(entry.ownerId, true);
-                edgeKey().setNameHash(nameHash);
+                edgeKey().setNameHash(*nameHash);
                 edgeKey().setName(entry.name.ref());
                 std::string edgeValue;
                 {
@@ -4196,15 +4194,14 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    TernError _getDirectoryAndHash(const rocksdb::ReadOptions& options, InodeId id, bool allowSnapshot, const BincodeBytesRef& name, uint64_t& nameHash) {
+    Expected<uint64_t, TernError> _getDirectoryAndHash(const rocksdb::ReadOptions& options, InodeId id, bool allowSnapshot, const BincodeBytesRef& name) {
         std::string dirValue;
         ExternalValue<DirectoryBody> dir;
         TernError err = _getDirectory(options, id, allowSnapshot, dirValue, dir);
         if (err != TernError::NO_ERROR) {
-            return err;
+            return Unexpected(err);
         }
-        nameHash = EdgeKey::computeNameHash(dir().hashMode(), name);
-        return TernError::NO_ERROR;
+        return EdgeKey::computeNameHash(dir().hashMode(), name);
     }
 
     TernError _getFile(const rocksdb::ReadOptions& options, InodeId id, std::string& fileValue, ExternalValue<FileBody>& file) {
