@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -127,5 +128,63 @@ private:
     const T& _checkedValue() const {
         ALWAYS_ASSERT(_inner.index() == 0, "unexpected error %s", std::get<1>(_inner));
         return std::get<0>(_inner);
+    }
+};
+
+// std::optional, checked like Expected: using the value without checking for
+// it first does not compile with clang (-Wconsumed), and is an assertion
+// failure rather than undefined behaviour at runtime.
+template<typename T>
+class [[nodiscard]] TERN_CONSUMABLE(unknown) Optional {
+    std::optional<T> _inner;
+public:
+    TERN_RETURN_TYPESTATE(unknown) Optional() = default;
+
+    TERN_RETURN_TYPESTATE(unknown) Optional(std::nullopt_t) {}
+
+    template<typename U>
+        requires (!std::is_same_v<std::remove_cvref_t<U>, Optional> && !std::is_same_v<std::remove_cvref_t<U>, std::nullopt_t> && std::is_constructible_v<T, U&&>)
+    TERN_RETURN_TYPESTATE(unknown) Optional(U&& value) : _inner(std::in_place, std::forward<U>(value)) {}
+
+    TERN_RETURN_TYPESTATE(unknown) Optional(Optional&&) = default;
+    Optional& operator=(Optional&&) = default;
+
+    TERN_TEST_TYPESTATE(unconsumed) bool has_value() const noexcept {
+        return _inner.has_value();
+    }
+
+    TERN_TEST_TYPESTATE(unconsumed) explicit operator bool() const noexcept {
+        return _inner.has_value();
+    }
+
+    TERN_CALLABLE_WHEN("unconsumed") T* operator->() {
+        return &_checkedValue();
+    }
+
+    TERN_CALLABLE_WHEN("unconsumed") const T* operator->() const {
+        return &_checkedValue();
+    }
+
+    TERN_CALLABLE_WHEN("unconsumed") T& operator*() {
+        return _checkedValue();
+    }
+
+    TERN_CALLABLE_WHEN("unconsumed") const T& operator*() const {
+        return _checkedValue();
+    }
+
+    TERN_SET_TYPESTATE(unconsumed) T& value() {
+        return _checkedValue();
+    }
+
+private:
+    T& _checkedValue() {
+        ALWAYS_ASSERT(_inner.has_value());
+        return *_inner;
+    }
+
+    const T& _checkedValue() const {
+        ALWAYS_ASSERT(_inner.has_value());
+        return *_inner;
     }
 };
