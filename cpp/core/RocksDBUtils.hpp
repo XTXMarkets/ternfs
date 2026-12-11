@@ -215,6 +215,15 @@ Optional<OwnedValue<T>> DbGet(rocksdb::DB* db, const rocksdb::ReadOptions& optio
     return OwnedValue<T>(std::move(buf));
 }
 
+// Reads a value that must exist. If it doesn't, or on any other error, throws
+// as ROCKS_DB_CHECKED does.
+template<typename T>
+OwnedValue<T> DbGetExisting(rocksdb::DB* db, const rocksdb::ReadOptions& options, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key) {
+    std::string buf;
+    ROCKS_DB_CHECKED(db->Get(options, cf, key, &buf));
+    return OwnedValue<T>(std::move(buf));
+}
+
 // We use byteswap to go from LE to BE, and vice-versa.
 static_assert(std::endian::native == std::endian::little);
 
