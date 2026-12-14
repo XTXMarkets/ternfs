@@ -202,16 +202,25 @@ public:
     }
 };
 
-// Reads a value, or nothing if it doesn't exist. Other errors throw as
-// ROCKS_DB_CHECKED does.
-template<typename T>
-Optional<OwnedValue<T>> DbGet(rocksdb::DB* db, const rocksdb::ReadOptions& options, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key) {
+// Reads a value from a rocksdb::DB or a rocksdb::Transaction, or nothing if it
+// doesn't exist. Other errors throw as ROCKS_DB_CHECKED does.
+template<typename T, typename DB>
+Optional<OwnedValue<T>> DbGet(DB* db, const rocksdb::ReadOptions& options, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key) {
     std::string buf;
     auto status = db->Get(options, cf, key, &buf);
     if (status.IsNotFound()) {
         return std::nullopt;
     }
     ROCKS_DB_CHECKED(status);
+    return OwnedValue<T>(std::move(buf));
+}
+
+// Reads a value that must exist, from a rocksdb::DB or a rocksdb::Transaction.
+// If it doesn't, or on any other error, throws as ROCKS_DB_CHECKED does.
+template<typename T, typename DB>
+OwnedValue<T> DbGetExisting(DB* db, const rocksdb::ReadOptions& options, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key) {
+    std::string buf;
+    ROCKS_DB_CHECKED(db->Get(options, cf, key, &buf));
     return OwnedValue<T>(std::move(buf));
 }
 

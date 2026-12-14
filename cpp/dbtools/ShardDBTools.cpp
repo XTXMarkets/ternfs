@@ -255,20 +255,17 @@ void ShardDBTools::fsck(const std::string& dbPath) {
                 analyzedDirectories++;
                 if (thisDir != dummyCurrentDirectory) {
                     auto dirIdK = InodeIdKey::Static(thisDir);
-                    std::string dirValue;
-                    auto status = db->Get(options, directoriesCf, dirIdK.toSlice(), &dirValue);
-                    if (status.IsNotFound()) {
+                    auto dir = DbGet<DirectoryBody>(db, options, directoriesCf, dirIdK.toSlice());
+                    if (!dir) {
                         // the directory must exist
                         ERROR("Directory %s is referenced in edges, but it does not exist.", thisDir);
                     } else {
-                        ROCKS_DB_CHECKED(status);
-                        auto dir = ExternalValue<DirectoryBody>(dirValue);
                         // the mtime must be greater or equal than all edges
-                        if (dir().mtime() < thisDirMaxTime) {
-                            ERROR("Directory %s has time %s, but max edge with name %s has greater time %s", thisDir, dir().mtime(), thisDirMaxTimeEdge, thisDirMaxTime);
+                        if (dir->mtime() < thisDirMaxTime) {
+                            ERROR("Directory %s has time %s, but max edge with name %s has greater time %s", thisDir, dir->mtime(), thisDirMaxTimeEdge, thisDirMaxTime);
                         }
                         // if we have current edges, the directory can't be snapshot
-                        if (thisDirHasCurrentEdges && thisDir != ROOT_DIR_INODE_ID && dir().ownerId() == NULL_INODE_ID) {
+                        if (thisDirHasCurrentEdges && thisDir != ROOT_DIR_INODE_ID && dir->ownerId() == NULL_INODE_ID) {
                             ERROR("Directory %s has current edges, but is snaphsot (no owner)", thisDir);
                         }
                     }
@@ -660,11 +657,8 @@ void ShardDBTools::sampleFiles(const std::string& dbPath, const std::string& out
                     currentEdgeK().setDirIdWithCurrent(edgeK().dirId(), true);
                     currentEdgeK().setName(edgeK().name());
                     currentEdgeK().setNameHash(edgeK().nameHash());
-                    std::string value;
-                    ROCKS_DB_CHECKED(db->Get(options, edgesCf, currentEdgeK.toSlice(), &value));
-
-                    currentEdge = ExternalValue<CurrentEdgeBody>::FromSlice(value);
-                    deletionTime = (*currentEdge)().creationTime();
+                    auto overwritingEdge = DbGetExisting<CurrentEdgeBody>(db, options, edgesCf, currentEdgeK.toSlice());
+                    deletionTime = overwritingEdge.creationTime();
                 }
             }
             auto file_id = files.find(ownedTargetId);

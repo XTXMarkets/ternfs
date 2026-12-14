@@ -212,18 +212,13 @@ TEST_CASE("ShardDB data") {
         ROCKS_DB_CHECKED(
             db.db->Put({}, transientFileId.toSlice(), transientFileBody.toSlice())
         );
-        std::string transientFileValue;
-        ROCKS_DB_CHECKED(
-            db.db->Get({}, transientFileId.toSlice(), &transientFileValue)
-        );
-        CHECK(sliceEq(transientFileBody.toSlice(), {transientFileValue}));
+        auto readTransientFileBody = DbGetExisting<TransientFileBody>(db.db, {}, db->DefaultColumnFamily(), transientFileId.toSlice());
+        CHECK(sliceEq(transientFileBody.toSlice(), readTransientFileBody.toSlice()));
 
-        ExternalValue<TransientFileBody> readTransientFileBody(transientFileValue);
-
-        CHECK(transientFileBody().mtime() == readTransientFileBody().mtime());
-        CHECK(transientFileBody().fileSize() == readTransientFileBody().fileSize());
-        CHECK(transientFileBody().deadline() == readTransientFileBody().deadline());
-        CHECK(transientFileBody().note() == readTransientFileBody().note());
+        CHECK(transientFileBody().mtime() == readTransientFileBody.mtime());
+        CHECK(transientFileBody().fileSize() == readTransientFileBody.fileSize());
+        CHECK(transientFileBody().deadline() == readTransientFileBody.deadline());
+        CHECK(transientFileBody().note() == readTransientFileBody.note());
     }
 
     SUBCASE("File") {
@@ -235,14 +230,11 @@ TEST_CASE("ShardDB data") {
         fileBody().setFileSize(456);
 
         ROCKS_DB_CHECKED(db.db->Put({}, fileId.toSlice(), fileBody.toSlice()));
-        std::string fileValue;
-        ROCKS_DB_CHECKED(db.db->Get({}, fileId.toSlice(), &fileValue));
-        CHECK(sliceEq(fileBody.toSlice(), {fileValue}));
+        auto readFileBody = DbGetExisting<FileBody>(db.db, {}, db->DefaultColumnFamily(), fileId.toSlice());
+        CHECK(sliceEq(fileBody.toSlice(), readFileBody.toSlice()));
 
-        ExternalValue<FileBody> readFileBody(fileValue);
-
-        CHECK(fileBody().mtime() == readFileBody().mtime());
-        CHECK(fileBody().fileSize() == readFileBody().fileSize());
+        CHECK(fileBody().mtime() == readFileBody.mtime());
+        CHECK(fileBody().fileSize() == readFileBody.fileSize());
     }
 
     /*

@@ -15,15 +15,6 @@
 #include "../Assert.hpp"
 #include "../RocksDBUtils.hpp"
 
-static bool tryGet(rocksdb::DB* db, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key, std::string& value) {
-    auto status = db->Get({}, cf, key, &value);
-    if (status.IsNotFound()) {
-        return false;
-    }
-    ROCKS_DB_CHECKED(status);
-    return true;
-};
-
 void DataPartitions::LogPartition::reset(rocksdb::ColumnFamilyHandle* cf_, LogIdx minMaxKey, TernTime firstWriteTime_) {
     cf = cf_;
     minKey = maxKey = minMaxKey;
@@ -135,10 +126,9 @@ bool DataPartitions::init(bool initialStart) {
     bool initSuccess = true;
     auto metadataCF = _sharedDb.getCF(METADATA_CF_NAME);
     auto db = _sharedDb.db();
-    std::string value;
     for (auto& partition : _partitions) {
-        if (tryGet(db, metadataCF, logsDBMetadataKey(partition.firstWriteKey), value)) {
-            partition.firstWriteTime = ExternalValue<U64Value>::FromSlice(value)().u64();
+        if (auto value = DbGet<U64Value>(db, {}, metadataCF, logsDBMetadataKey(partition.firstWriteKey))) {
+            partition.firstWriteTime = value->u64();
             LOG_INFO(_env, "Loaded partition %s first write time %s", partition.name, partition.firstWriteTime);
         } else if (initialStart) {
             LOG_INFO(_env, "Partition %s first write time not found. Using %s", partition.name, partition.firstWriteTime);

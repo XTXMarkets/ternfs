@@ -248,18 +248,15 @@ struct ShardDBImpl {
         {
             bool shardInfoExists;
             {
-                std::string value;
-                auto status = _db->Get({}, shardMetadataKey(&SHARD_INFO_KEY), &value);
-                if (status.IsNotFound()) {
+                auto shardInfo = DbGet<ShardInfoBody>(_db, {}, _defaultCf, shardMetadataKey(&SHARD_INFO_KEY));
+                if (!shardInfo) {
                     shardInfoExists = false;
                 } else {
-                    ROCKS_DB_CHECKED(status);
                     shardInfoExists = true;
-                    auto shardInfo = ExternalValue<ShardInfoBody>::FromSlice(value);
-                    if (shardInfo().shardId() != _shid) {
-                        throw TERN_EXCEPTION("expected shard id %s, but found %s in DB", _shid, shardInfo().shardId());
+                    if (shardInfo->shardId() != _shid) {
+                        throw TERN_EXCEPTION("expected shard id %s, but found %s in DB", _shid, shardInfo->shardId());
                     }
-                    _secretKey = shardInfo().secretKey();
+                    _secretKey = shardInfo->secretKey();
                 }
             }
             if (!shardInfoExists) {
@@ -349,42 +346,33 @@ struct ShardDBImpl {
     }
 
     TernError _statTransientFile(const rocksdb::ReadOptions& options, const StatTransientFileReq& req, StatTransientFileResp& resp) {
-        std::string fileValue;
-        {
-            auto k = InodeIdKey::Static(req.id);
-            auto status = _db->Get(options, _transientCf, k.toSlice(), &fileValue);
-            if (status.IsNotFound()) {
-                return TernError::FILE_NOT_FOUND;
-            }
-            ROCKS_DB_CHECKED(status);
+        auto k = InodeIdKey::Static(req.id);
+        auto body = DbGet<TransientFileBody>(_db, options, _transientCf, k.toSlice());
+        if (!body) {
+            return TernError::FILE_NOT_FOUND;
         }
-        auto body = ExternalValue<TransientFileBody>::FromSlice(fileValue);
-        resp.mtime = body().mtime();
-        resp.size = body().fileSize();
-        resp.note = body().note();
+        resp.mtime = body->mtime();
+        resp.size = body->fileSize();
+        resp.note = body->note();
         return TernError::NO_ERROR;
     }
 
     TernError _statDirectory(const rocksdb::ReadOptions& options, const StatDirectoryReq& req, StatDirectoryResp& resp) {
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
         // allowSnapshot=true, the caller can very easily detect if it's snapshot or not
-        TernError err = _getDirectory(options, req.id, true, dirValue, dir);
-        if (err != TernError::NO_ERROR) {
-            return err;
+        auto dir = _getDirectory(options, req.id, true);
+        if (!dir) {
+            return dir.error();
         }
-        resp.mtime = dir().mtime();
-        resp.owner = dir().ownerId();
-        dir().info(resp.info);
+        resp.mtime = dir->mtime();
+        resp.owner = dir->ownerId();
+        dir->info(resp.info);
         return TernError::NO_ERROR;
     }
 
     TernError _readDir(rocksdb::ReadOptions& options, const ReadDirReq& req, ReadDirResp& resp) {
         // we don't want snapshot directories, so check for that early
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
-            TernError err = _getDirectory(options, req.dirId, false, dirValue, dir);
+            auto err = errorOf(_getDirectory(options, req.dirId, false));
             if (err != TernError::NO_ERROR) {
                 return err;
             }
@@ -498,12 +486,11 @@ struct ShardDBImpl {
             key().setDirIdWithCurrent(req.dirId, true);
             key().setNameHash(nameHash);
             key().setName(req.startName.ref());
-            std::string value;
-            auto status = _db->Get(options, _edgesCf, key.toSlice(), &value);
-            if (status.IsNotFound()) { return false; }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<CurrentEdgeBody> edge(value);
-            return _fullReadDirAdd(req, resp, budget, key, rocksdb::Slice(value));
+            auto edge = DbGet<CurrentEdgeBody>(_db, options, _edgesCf, key.toSlice());
+            if (!edge) {
+                return false;
+            }
+            return _fullReadDirAdd(req, resp, budget, key, edge->toSlice());
         };
 
         // begin current
@@ -632,14 +619,12 @@ struct ShardDBImpl {
 
         HashMode hashMode;
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
             // allowSnaphsot=true, we're in fullReadDir
-            TernError err = _getDirectory(options, req.dirId, true, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
+            auto dir = _getDirectory(options, req.dirId, true);
+            if (!dir) {
+                return dir.error();
             }
-            hashMode = dir().hashMode();
+            hashMode = dir->hashMode();
         }
 
         if (sameName) {
@@ -668,15 +653,12 @@ struct ShardDBImpl {
             reqKey().setDirIdWithCurrent(req.dirId, true); // current=true
             reqKey().setNameHash(*nameHash);
             reqKey().setName(req.name.ref());
-            std::string edgeValue;
-            auto status = _db->Get(options, _edgesCf, reqKey.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
+            auto edge = DbGet<CurrentEdgeBody>(_db, options, _edgesCf, reqKey.toSlice());
+            if (!edge) {
                 return TernError::NAME_NOT_FOUND;
             }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<CurrentEdgeBody> edge(edgeValue);
-            resp.creationTime = edge().creationTime();
-            resp.targetId = edge().targetIdWithLocked().id();
+            resp.creationTime = edge->creationTime();
+            resp.targetId = edge->targetIdWithLocked().id();
         }
 
         return TernError::NO_ERROR;
@@ -853,14 +835,12 @@ struct ShardDBImpl {
 
         // Check if file does not exist when we have no spans
         if (resp.spans.els.size() == 0) {
-            TernError err = errorOf(_getFile(options, req.fileId));
+            auto err = errorOf(_getFile(options, req.fileId));
             if (err != TernError::NO_ERROR) {
                 // might be a transient file, let's check
                 bool isTransient = false;
                 if (err == TernError::FILE_NOT_FOUND) {
-                    std::string transientFileValue;
-                    ExternalValue<TransientFileBody> transientFile;
-                    TernError transError = _getTransientFile(options, 0, true, req.fileId, transientFileValue, transientFile);
+                    auto transError = errorOf(_getTransientFile(options, 0, true, req.fileId));
                     if (transError == TernError::NO_ERROR) {
                         isTransient = true;
                     } else if (transError != TernError::FILE_NOT_FOUND) {
@@ -984,14 +964,12 @@ struct ShardDBImpl {
 
         // Check if file does not exist when we have no spans
         if (resp.spans.els.size() == 0) {
-            TernError err = errorOf(_getFile(options, req.fileId));
+            auto err = errorOf(_getFile(options, req.fileId));
             if (err != TernError::NO_ERROR) {
                 // might be a transient file, let's check
                 bool isTransient = false;
                 if (err == TernError::FILE_NOT_FOUND) {
-                    std::string transientFileValue;
-                    ExternalValue<TransientFileBody> transientFile;
-                    TernError transError = _getTransientFile(options, 0, true, req.fileId, transientFileValue, transientFile);
+                    TernError transError = errorOf(_getTransientFile(options, 0, true, req.fileId));
                     if (transError == TernError::NO_ERROR) {
                         isTransient = true;
                     } else if (transError != TernError::FILE_NOT_FOUND) {
@@ -1644,45 +1622,38 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    TernError _getReplaceTargetSpan(
-        const rocksdb::ReadOptions& options, InodeId fileId, uint64_t byteOffset,
-        std::string& spanValue, ExternalValue<SpanBody>& span
-    ) {
+    Expected<OwnedValue<SpanBody>, TernError> _getReplaceTargetSpan(const rocksdb::ReadOptions& options, InodeId fileId, uint64_t byteOffset) {
         if (fileId.type() != InodeType::FILE && fileId.type() != InodeType::SYMLINK) {
-            return TernError::TYPE_IS_DIRECTORY;
+            return Unexpected(TernError::TYPE_IS_DIRECTORY);
         }
         StaticValue<SpanKey> key;
         key().setFileId(fileId);
         key().setOffset(byteOffset);
-        auto status = _db->Get(options, _spansCf, key.toSlice(), &spanValue);
-        if (status.IsNotFound()) {
-            return TernError::SPAN_NOT_FOUND;
+        auto span = DbGet<SpanBody>(_db, options, _spansCf, key.toSlice());
+        if (!span) {
+            return Unexpected(TernError::SPAN_NOT_FOUND);
         }
-        ROCKS_DB_CHECKED(status);
-        span = ExternalValue<SpanBody>(spanValue);
-        if (span().isInlineStorage()) {
-            return TernError::SPAN_NOT_FOUND;
+        if (span->isInlineStorage()) {
+            return Unexpected(TernError::SPAN_NOT_FOUND);
         }
-        return TernError::NO_ERROR;
+        return std::move(*span);
     }
 
     TernError _checkSpanReplaceable(
         const rocksdb::ReadOptions& options, TernTime time, InodeId fileId,
-        uint64_t byteOffset, const ExternalValue<SpanBody>& span
+        uint64_t byteOffset, const SpanBody& span
     ) {
         auto err = errorOf(_getFile(options, fileId));
         if (err == TernError::FILE_NOT_FOUND) {
-            std::string transientValue;
-            ExternalValue<TransientFileBody> transient;
-            err = _getTransientFile(options, time, true, fileId, transientValue, transient);
-            if (err != TernError::NO_ERROR) {
-                return err;
+            auto transient = _getTransientFile(options, time, true, fileId);
+            if (!transient) {
+                return transient.error();
             }
             // The last span may still be owned either by GC (if condemned)
             // or by the writer while it is dirty and the deadline hasn't passed    
-            if (byteOffset + span().spanSize() == transient().fileSize()) {
-                auto state = transient().lastSpanState();
-                if (state == SpanState::CONDEMNED || (state == SpanState::DIRTY && time <= transient().deadline())) {
+            if (byteOffset + span.spanSize() == transient->fileSize()) {
+                auto state = transient->lastSpanState();
+                if (state == SpanState::CONDEMNED || (state == SpanState::DIRTY && time <= transient->deadline())) {
                     return TernError::SPAN_NOT_FOUND;
                 }
             }
@@ -1974,12 +1945,10 @@ struct ShardDBImpl {
 
     TernError _applyConstructFile(rocksdb::WriteBatch& batch, TernTime time, const ConstructFileEntry& entry, ConstructFileResp& resp) {
         const auto nextFileId = [this, &batch](const ShardMetadataKey* key) -> InodeId {
-            std::string value;
-            ROCKS_DB_CHECKED(_db->Get({}, shardMetadataKey(key), &value));
-            ExternalValue<InodeIdValue> inodeId(value);
-            inodeId().setId(InodeId::FromU64(inodeId().id().u64 + 0x100));
+            auto inodeId = DbGetExisting<InodeIdValue>(_db, {}, _defaultCf, shardMetadataKey(key));
+            inodeId.setId(InodeId::FromU64(inodeId.id().u64 + 0x100));
             ROCKS_DB_CHECKED(batch.Put(shardMetadataKey(key), inodeId.toSlice()));
-            return inodeId().id();
+            return inodeId.id();
         };
         InodeId id;
         if (entry.type == (uint8_t)InodeType::FILE) {
@@ -2009,44 +1978,35 @@ struct ShardDBImpl {
     }
 
     TernError _applyLinkFile(rocksdb::WriteBatch& batch, TernTime time, const LinkFileEntry& entry, LinkFileResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> transientFile;
-        {
-            TernError err = _getTransientFile({}, time, false /*allowPastDeadline*/, entry.fileId, fileValue, transientFile);
-            if (err == TernError::FILE_NOT_FOUND) {
-                // Check if the file has already been linked to simplify the life of retrying
-                // clients.
-                // Return original error if the dir doens't exist, since this is some recovery mechanism anyway
-                auto nameHash = _getDirectoryAndHash({}, entry.ownerId, false /*allowSnapshot*/, entry.name.ref());
-                if (!nameHash) {
-                    LOG_DEBUG(_env, "could not find directory after FILE_NOT_FOUND for link file");
-                    return err;
-                }
-                StaticValue<EdgeKey> edgeKey;
-                edgeKey().setDirIdWithCurrent(entry.ownerId, true);
-                edgeKey().setNameHash(*nameHash);
-                edgeKey().setName(entry.name.ref());
-                std::string edgeValue;
-                {
-                    auto status = _db->Get({}, _edgesCf, edgeKey.toSlice(), &edgeValue);
-                    if (status.IsNotFound()) {
-                        LOG_DEBUG(_env, "could not find edge after FILE_NOT_FOUND for link file");
-                        return err;
-                    }
-                    ROCKS_DB_CHECKED(status);
-                }
-                ExternalValue<CurrentEdgeBody> edge(edgeValue);
-                if (edge().targetId() != entry.fileId) {
-                    LOG_DEBUG(_env, "mismatching file id after FILE_NOT_FOUND for link file");
-                    return err;
-                }
-                resp.creationTime = edge().creationTime();
-                return TernError::NO_ERROR;
-            } else if (err != TernError::NO_ERROR) {
-                return err;
+        auto transientFile = _getTransientFile({}, time, false /*allowPastDeadline*/, entry.fileId);
+        if (errorOf(transientFile) == TernError::FILE_NOT_FOUND) {
+            // Check if the file has already been linked to simplify the life of retrying
+            // clients.
+            // Return original error if the dir doens't exist, since this is some recovery mechanism anyway
+            auto nameHash = _getDirectoryAndHash({}, entry.ownerId, false /*allowSnapshot*/, entry.name.ref());
+            if (!nameHash) {
+                LOG_DEBUG(_env, "could not find directory after FILE_NOT_FOUND for link file");
+                return transientFile.error();
             }
+            StaticValue<EdgeKey> edgeKey;
+            edgeKey().setDirIdWithCurrent(entry.ownerId, true);
+            edgeKey().setNameHash(*nameHash);
+            edgeKey().setName(entry.name.ref());
+            auto edge = DbGet<CurrentEdgeBody>(_db, {}, _edgesCf, edgeKey.toSlice());
+            if (!edge) {
+                LOG_DEBUG(_env, "could not find edge after FILE_NOT_FOUND for link file");
+                return transientFile.error();
+            }
+            if (edge->targetId() != entry.fileId) {
+                LOG_DEBUG(_env, "mismatching file id after FILE_NOT_FOUND for link file");
+                return transientFile.error();
+            }
+            resp.creationTime = edge->creationTime();
+            return TernError::NO_ERROR;
+        } else if (!transientFile) {
+            return transientFile.error();
         }
-        if (transientFile().lastSpanState() != SpanState::CLEAN) {
+        if (transientFile->lastSpanState() != SpanState::CLEAN) {
             return TernError::LAST_SPAN_STATE_NOT_CLEAN;
         }
 
@@ -2057,7 +2017,7 @@ struct ShardDBImpl {
         file().setVersion(0);
         file().setMtime(time);
         file().setAtime(time);
-        file().setFileSize(transientFile().fileSize());
+        file().setFileSize(transientFile->fileSize());
         ROCKS_DB_CHECKED(batch.Put(_filesCf, fileKey.toSlice(), file.toSlice()));
 
         // create edge in owner.
@@ -2071,41 +2031,37 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    TernError _initiateDirectoryModification(TernTime time, bool allowSnapshot, rocksdb::WriteBatch& batch, InodeId dirId, std::string& dirValue, ExternalValue<DirectoryBody>& dir) {
-        ExternalValue<DirectoryBody> tmpDir;
-        TernError err = _getDirectory({}, dirId, allowSnapshot, dirValue, tmpDir);
-        if (err != TernError::NO_ERROR) {
-            return err;
+    Expected<OwnedValue<DirectoryBody>, TernError> _initiateDirectoryModification(TernTime time, bool allowSnapshot, rocksdb::WriteBatch& batch, InodeId dirId) {
+        auto dir = _getDirectory<OwnedValue>({}, dirId, allowSnapshot);
+        if (!dir) {
+            return dir;
         }
 
         // Don't go backwards in time. This is important amongst other things to ensure
         // that we have snapshot edges to be uniquely identified by name, hash, creationTime.
         // This should be very uncommon.
-        if (tmpDir().mtime() >= time) {
-            RAISE_ALERT_APP_TYPE(_env, XmonAppType::DAYTIME, "trying to modify dir %s going backwards in time, dir mtime is %s, log entry time is %s", dirId, tmpDir().mtime(), time);
-            return TernError::MTIME_IS_TOO_RECENT;
+        if (dir->mtime() >= time) {
+            RAISE_ALERT_APP_TYPE(_env, XmonAppType::DAYTIME, "trying to modify dir %s going backwards in time, dir mtime is %s, log entry time is %s", dirId, dir->mtime(), time);
+            return Unexpected(TernError::MTIME_IS_TOO_RECENT);
         }
 
         // Modify the directory mtime
-        tmpDir().setMtime(time);
+        dir->setMtime(time);
         {
             auto k = InodeIdKey::Static(dirId);
-            ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), tmpDir.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), dir->toSlice()));
         }
 
-        dir = tmpDir;
-        return TernError::NO_ERROR;
+        return dir;
     }
 
     // When we just want to compute the hash of something when modifying the dir
     TernError _initiateDirectoryModificationAndHash(TernTime time, bool allowSnapshot, rocksdb::WriteBatch& batch, InodeId dirId, const BincodeBytesRef& name, uint64_t& nameHash) {
-        ExternalValue<DirectoryBody> dir;
-        std::string dirValue;
-        TernError err = _initiateDirectoryModification(time, allowSnapshot, batch, dirId, dirValue, dir);
-        if (err != TernError::NO_ERROR) {
-            return err;
+        auto dir = _initiateDirectoryModification(time, allowSnapshot, batch, dirId);
+        if (!dir) {
+            return dir.error();
         }
-        nameHash = EdgeKey::computeNameHash(dir().hashMode(), name);
+        nameHash = EdgeKey::computeNameHash(dir->hashMode(), name);
         return TernError::NO_ERROR;
     }
 
@@ -2138,11 +2094,10 @@ struct ShardDBImpl {
         edgeKey().setDirIdWithCurrent(dirId, true); // current=true
         edgeKey().setNameHash(nameHash);
         edgeKey().setName(name.ref());
-        std::string edgeValue;
-        auto status = _db->Get({}, _edgesCf, edgeKey.toSlice(), &edgeValue);
+        auto existingEdge = DbGet<CurrentEdgeBody>(_db, {}, _edgesCf, edgeKey.toSlice());
 
         // in the block below, we exit the function early if something is off.
-        if (status.IsNotFound()) {
+        if (!existingEdge) {
             // we're the first one here -- we only need to check the time of
             // the snaphsot edges if the creation time is earlier than the
             // log entry time, otherwise we know that the snapshot edges are
@@ -2165,34 +2120,32 @@ struct ShardDBImpl {
             }
             ROCKS_DB_CHECKED(it->status());
         } else {
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<CurrentEdgeBody> existingEdge(edgeValue);
-            if (existingEdge().targetIdWithLocked().extra()) { // locked
+            if (existingEdge->targetIdWithLocked().extra()) { // locked
                 // we have an existing locked edge, we need to make sure that it's the one we expect for
                 // idempotency.
                 if (!locked) { // the edge we're trying to create is not locked
                     return TernError::NAME_IS_LOCKED;
                 }
-                if (existingEdge().targetId() != targetId) {
-                    LOG_DEBUG(_env, "expecting target %s, got %s instead", existingEdge().targetId(), targetId);
+                if (existingEdge->targetId() != targetId) {
+                    LOG_DEBUG(_env, "expecting target %s, got %s instead", existingEdge->targetId(), targetId);
                     return TernError::MISMATCHING_TARGET;
                 }
                 // we're not locking the right thing
-                if (existingEdge().creationTime() != oldCreationTime) {
-                    LOG_DEBUG(_env, "expecting time %s, got %s instead", existingEdge().creationTime(), oldCreationTime);
+                if (existingEdge->creationTime() != oldCreationTime) {
+                    LOG_DEBUG(_env, "expecting time %s, got %s instead", existingEdge->creationTime(), oldCreationTime);
                     return TernError::MISMATCHING_CREATION_TIME;
                 }
                 // The new creation time doesn't budge!
-                creationTime = existingEdge().creationTime();
+                creationTime = existingEdge->creationTime();
             } else {
                 // We're kicking out a non-locked current edge. The only circumstance where we allow
                 // this automatically is if a file is overriding another file, which is also how it
                 // works in linux/posix (see `man 2 rename`).
-                if (existingEdge().creationTime() >= creationTime) {
+                if (existingEdge->creationTime() >= creationTime) {
                     return TernError::MORE_RECENT_CURRENT_EDGE;
                 }
                 if (
-                    targetId.type() == InodeType::DIRECTORY || existingEdge().targetIdWithLocked().id().type() == InodeType::DIRECTORY
+                    targetId.type() == InodeType::DIRECTORY || existingEdge->targetIdWithLocked().id().type() == InodeType::DIRECTORY
                 ) {
                     return TernError::CANNOT_OVERRIDE_NAME;
                 }
@@ -2203,11 +2156,11 @@ struct ShardDBImpl {
                     k().setDirIdWithCurrent(dirId, false); // snapshot (current=false)
                     k().setNameHash(nameHash);
                     k().setName(name.ref());
-                    k().setCreationTime(existingEdge().creationTime());
+                    k().setCreationTime(existingEdge->creationTime());
                     StaticValue<SnapshotEdgeBody> v;
                     v().setVersion(0);
                     // this was current, so it's now owned.
-                    v().setTargetIdWithOwned(InodeIdExtra(existingEdge().targetIdWithLocked().id(), true));
+                    v().setTargetIdWithOwned(InodeIdExtra(existingEdge->targetIdWithLocked().id(), true));
                     ROCKS_DB_CHECKED(batch.Put(_edgesCf, k.toSlice(), v.toSlice()));
                 }
             }
@@ -2261,18 +2214,15 @@ struct ShardDBImpl {
             edgeKey().setNameHash(nameHash);
             edgeKey().setName(entry.oldName.ref());
             edgeKey().setCreationTime(entry.oldCreationTime);
-            std::string edgeValue;
-            auto status = _db->Get({}, _edgesCf, edgeKey.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
+            auto edgeBody = DbGet<SnapshotEdgeBody>(_db, {}, _edgesCf, edgeKey.toSlice());
+            if (!edgeBody) {
                 return TernError::EDGE_NOT_FOUND;
             }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<SnapshotEdgeBody> edgeBody(edgeValue);
-            if (edgeBody().targetIdWithOwned().id() != entry.targetId) {
-                LOG_DEBUG(_env, "expecting target %s, but got %s", entry.targetId, edgeBody().targetIdWithOwned().id());
+            if (edgeBody->targetIdWithOwned().id() != entry.targetId) {
+                LOG_DEBUG(_env, "expecting target %s, but got %s", entry.targetId, edgeBody->targetIdWithOwned().id());
                 return TernError::MISMATCHING_TARGET;
             }
-            if (!edgeBody().targetIdWithOwned().extra()) { // owned
+            if (!edgeBody->targetIdWithOwned().extra()) { // owned
                 return TernError::EDGE_NOT_OWNED;
             }
 
@@ -2317,22 +2267,19 @@ struct ShardDBImpl {
         edgeKey().setDirIdWithCurrent(dirId, true); // current=true
         edgeKey().setNameHash(nameHash);
         edgeKey().setName(name.ref());
-        std::string edgeValue;
-        auto status = _db->Get({}, _edgesCf, edgeKey.toSlice(), &edgeValue);
-        if (status.IsNotFound()) {
+        auto edgeBody = DbGet<CurrentEdgeBody>(_db, {}, _edgesCf, edgeKey.toSlice());
+        if (!edgeBody) {
             return TernError::EDGE_NOT_FOUND;
         }
-        ROCKS_DB_CHECKED(status);
-        ExternalValue<CurrentEdgeBody> edgeBody(edgeValue);
-        if (edgeBody().targetIdWithLocked().id() != targetId) {
-            LOG_DEBUG(_env, "expecting target %s, but got %s", targetId, edgeBody().targetIdWithLocked().id());
+        if (edgeBody->targetIdWithLocked().id() != targetId) {
+            LOG_DEBUG(_env, "expecting target %s, but got %s", targetId, edgeBody->targetIdWithLocked().id());
             return TernError::MISMATCHING_TARGET;
         }
-        if (edgeBody().creationTime() != creationTime) {
-            LOG_DEBUG(_env, "expected time %s, got %s", edgeBody().creationTime(), creationTime);
+        if (edgeBody->creationTime() != creationTime) {
+            LOG_DEBUG(_env, "expected time %s, got %s", edgeBody->creationTime(), creationTime);
             return TernError::MISMATCHING_CREATION_TIME;
         }
-        if (edgeBody().targetIdWithLocked().extra()) { // locked
+        if (edgeBody->targetIdWithLocked().extra()) { // locked
             return TernError::EDGE_IS_LOCKED;
         }
 
@@ -2346,7 +2293,7 @@ struct ShardDBImpl {
             k().setDirIdWithCurrent(dirId, false); // snapshot (current=false)
             k().setNameHash(nameHash);
             k().setName(name.ref());
-            k().setCreationTime(edgeBody().creationTime());
+            k().setCreationTime(edgeBody->creationTime());
             StaticValue<SnapshotEdgeBody> v;
             v().setVersion(0);
             v().setTargetIdWithOwned(InodeIdExtra(targetId, owned));
@@ -2371,20 +2318,18 @@ struct ShardDBImpl {
         // inode ids per transaction, so that you'll never get competing creates here, but
         // we still check that the parent makes sense.
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
             // we never create directories as snapshot
-            TernError err = _getDirectory({}, entry.id, false, dirValue, dir);
-            if (err == TernError::NO_ERROR) {
-                if (dir().ownerId() != entry.ownerId) {
+            auto dir = _getDirectory({}, entry.id, false);
+            if (dir) {
+                if (dir->ownerId() != entry.ownerId) {
                     return TernError::MISMATCHING_OWNER;
                 } else {
                     return TernError::NO_ERROR;
                 }
-            } else if (err == TernError::DIRECTORY_NOT_FOUND) {
+            } else if (errorOf(dir) == TernError::DIRECTORY_NOT_FOUND) {
                 // we continue
             } else {
-                return err;
+                return dir.error();
             }
         }
 
@@ -2414,36 +2359,29 @@ struct ShardDBImpl {
     TernError _applyUnlockCurrentEdge(TernTime time, rocksdb::WriteBatch& batch, const UnlockCurrentEdgeEntry& entry, UnlockCurrentEdgeResp& resp) {
         uint64_t nameHash;
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
             // allowSnaphsot=false since no current edges in snapshot dirs
-            TernError err = _initiateDirectoryModification(time, false, batch, entry.dirId, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
+            auto dir = _initiateDirectoryModification(time, false, batch, entry.dirId);
+            if (!dir) {
+                return dir.error();
             }
-            nameHash = EdgeKey::computeNameHash(dir().hashMode(), entry.name.ref());
+            nameHash = EdgeKey::computeNameHash(dir->hashMode(), entry.name.ref());
         }
 
         StaticValue<EdgeKey> currentKey;
         currentKey().setDirIdWithCurrent(entry.dirId, true); // current=true
         currentKey().setNameHash(nameHash);
         currentKey().setName(entry.name.ref());
-        std::string edgeValue;
-        {
-            auto status = _db->Get({}, _edgesCf, currentKey.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
-                return TernError::EDGE_NOT_FOUND;
-            }
-            ROCKS_DB_CHECKED(status);
+        auto edge = DbGet<CurrentEdgeBody>(_db, {}, _edgesCf, currentKey.toSlice());
+        if (!edge) {
+            return TernError::EDGE_NOT_FOUND;
         }
-        ExternalValue<CurrentEdgeBody> edge(edgeValue);
-        if (edge().creationTime() != entry.creationTime) {
-            LOG_DEBUG(_env, "expected time %s, got %s", edge().creationTime(), entry.creationTime);
+        if (edge->creationTime() != entry.creationTime) {
+            LOG_DEBUG(_env, "expected time %s, got %s", edge->creationTime(), entry.creationTime);
             return TernError::MISMATCHING_CREATION_TIME;
         }
-        if (edge().locked()) {
-            edge().setTargetIdWithLocked(InodeIdExtra(entry.targetId, false)); // locked=false
-            ROCKS_DB_CHECKED(batch.Put(_edgesCf, currentKey.toSlice(), edge.toSlice()));
+        if (edge->locked()) {
+            edge->setTargetIdWithLocked(InodeIdExtra(entry.targetId, false)); // locked=false
+            ROCKS_DB_CHECKED(batch.Put(_edgesCf, currentKey.toSlice(), edge->toSlice()));
         }
         if (entry.wasMoved) {
             // We need to move the current edge to snapshot, and create a new snapshot
@@ -2453,7 +2391,7 @@ struct ShardDBImpl {
             snapshotKey().setDirIdWithCurrent(entry.dirId, false); // snapshot (current=false)
             snapshotKey().setNameHash(nameHash);
             snapshotKey().setName(entry.name.ref());
-            snapshotKey().setCreationTime(edge().creationTime());
+            snapshotKey().setCreationTime(edge->creationTime());
             StaticValue<SnapshotEdgeBody> snapshotBody;
             snapshotBody().setVersion(0);
             snapshotBody().setTargetIdWithOwned(InodeIdExtra(entry.targetId, false));
@@ -2470,53 +2408,42 @@ struct ShardDBImpl {
         // TODO lots of duplication with _applyUnlockCurrentEdge
         uint64_t nameHash;
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
             // allowSnaphsot=false since no current edges in snapshot dirs
-            TernError err = _initiateDirectoryModification(time, false, batch, entry.dirId, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
+            auto dir = _initiateDirectoryModification(time, false, batch, entry.dirId);
+            if (!dir) {
+                return dir.error();
             }
-            nameHash = EdgeKey::computeNameHash(dir().hashMode(), entry.name.ref());
+            nameHash = EdgeKey::computeNameHash(dir->hashMode(), entry.name.ref());
         }
 
         StaticValue<EdgeKey> currentKey;
         currentKey().setDirIdWithCurrent(entry.dirId, true); // current=true
         currentKey().setNameHash(nameHash);
         currentKey().setName(entry.name.ref());
-        std::string edgeValue;
-        {
-            auto status = _db->Get({}, _edgesCf, currentKey.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
-                return TernError::EDGE_NOT_FOUND;
-            }
-            ROCKS_DB_CHECKED(status);
+        auto edge = DbGet<CurrentEdgeBody>(_db, {}, _edgesCf, currentKey.toSlice());
+        if (!edge) {
+            return TernError::EDGE_NOT_FOUND;
         }
-        ExternalValue<CurrentEdgeBody> edge(edgeValue);
-        if (edge().creationTime() != entry.creationTime) {
-            LOG_DEBUG(_env, "expected time %s, got %s", edge().creationTime(), entry.creationTime);
+        if (edge->creationTime() != entry.creationTime) {
+            LOG_DEBUG(_env, "expected time %s, got %s", edge->creationTime(), entry.creationTime);
             return TernError::MISMATCHING_CREATION_TIME;
         }
-        if (!edge().locked()) {
-            edge().setTargetIdWithLocked({entry.targetId, true}); // locked=true
-            ROCKS_DB_CHECKED(batch.Put(_edgesCf, currentKey.toSlice(), edge.toSlice()));
+        if (!edge->locked()) {
+            edge->setTargetIdWithLocked({entry.targetId, true}); // locked=true
+            ROCKS_DB_CHECKED(batch.Put(_edgesCf, currentKey.toSlice(), edge->toSlice()));
         }
 
         return TernError::NO_ERROR;
     }
 
     TernError _applyRemoveDirectoryOwner(TernTime time, rocksdb::WriteBatch& batch, const RemoveDirectoryOwnerEntry& entry, RemoveDirectoryOwnerResp& resp) {
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
-        {
-            // allowSnapshot=true for idempotency (see below)
-            TernError err = _initiateDirectoryModification(time, true, batch, entry.dirId, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
-            if (dir().ownerId() == NULL_INODE_ID) {
-                return TernError::NO_ERROR; // already done
-            }
+        // allowSnapshot=true for idempotency (see below)
+        auto dir = _initiateDirectoryModification(time, true, batch, entry.dirId);
+        if (!dir) {
+            return dir.error();
+        }
+        if (dir->ownerId() == NULL_INODE_ID) {
+            return TernError::NO_ERROR; // already done
         }
 
         // if we have any current edges, we can't proceed
@@ -2546,7 +2473,7 @@ struct ShardDBImpl {
             newDir.setVersion(0);
             newDir.setOwnerId(NULL_INODE_ID);
             newDir.setMtime(time);
-            newDir.setHashMode(dir().hashMode());
+            newDir.setHashMode(dir->hashMode());
             auto k = InodeIdKey::Static(entry.dirId);
             ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), newDir.toSlice()));
         }
@@ -2557,18 +2484,14 @@ struct ShardDBImpl {
     TernError _applyRemoveDirectoryInode(TernTime time, rocksdb::WriteBatch& batch, const RemoveInodeEntry& entry, RemoveInodeResp& resp) {
         ALWAYS_ASSERT(entry.id.type() == InodeType::DIRECTORY);
 
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
-        {
-            TernError err = _initiateDirectoryModification(time, true, batch, entry.id, dirValue, dir);
-            if (err == TernError::DIRECTORY_NOT_FOUND) {
-                return TernError::NO_ERROR; // we're already done
-            }
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto dir = _initiateDirectoryModification(time, true, batch, entry.id);
+        if (errorOf(dir) == TernError::DIRECTORY_NOT_FOUND) {
+            return TernError::NO_ERROR; // we're already done
         }
-        if (dir().ownerId() != NULL_INODE_ID) {
+        if (!dir) {
+            return dir.error();
+        }
+        if (dir->ownerId() != NULL_INODE_ID) {
             return TernError::DIRECTORY_HAS_OWNER;
         }
         // there can't be any outgoing edges when killing a directory definitively
@@ -2608,11 +2531,9 @@ struct ShardDBImpl {
         // we demand for the file to be transient, for the deadline to have passed, and for it to have
         // no spans
         {
-            std::string transientFileValue;
-            ExternalValue<TransientFileBody> transientFile;
-            TernError err = _getTransientFile({}, time, true /*allowPastDeadline*/, entry.id, transientFileValue, transientFile);
-            if (err == TernError::FILE_NOT_FOUND) {
-                TernError err = errorOf(_getFile({}, entry.id));
+            auto transientFile = _getTransientFile({}, time, true /*allowPastDeadline*/, entry.id);
+            if (errorOf(transientFile) == TernError::FILE_NOT_FOUND) {
+                auto err = errorOf(_getFile({}, entry.id));
                 if (err == TernError::NO_ERROR) {
                     return TernError::FILE_IS_NOT_TRANSIENT;
                 } else if (err == TernError::FILE_NOT_FOUND) {
@@ -2623,13 +2544,11 @@ struct ShardDBImpl {
                 } else {
                     return err;
                 }
-            } else if (err == TernError::NO_ERROR) {
-                // keep going
-            } else {
-                return err;
+            } else if (!transientFile) {
+                return transientFile.error();
             }
             // check deadline
-            if (transientFile().deadline() >= time) {
+            if (transientFile->deadline() >= time) {
                 return TernError::DEADLINE_NOT_PASSED;
             }
             // check no spans
@@ -2667,42 +2586,34 @@ struct ShardDBImpl {
     }
 
     TernError _applySetDirectoryOwner(TernTime time, rocksdb::WriteBatch& batch, const SetDirectoryOwnerEntry& entry, SetDirectoryOwnerResp& resp) {
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
-        {
-            TernError err = _initiateDirectoryModification(time, true, batch, entry.dirId, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto dir = _initiateDirectoryModification(time, true, batch, entry.dirId);
+        if (!dir) {
+            return dir.error();
         }
         // Set the owner. Note that we don't know whether the directory info was set because we deleted
         // the owner first -- i.e. we might mistakenly end with a non-inherited directory info. But this
         // ought to be uncommon enough to not be a problem.
-        dir().setOwnerId(entry.ownerId);
+        dir->setOwnerId(entry.ownerId);
         {
             auto k = InodeIdKey::Static(entry.dirId);
-            ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), dir.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), dir->toSlice()));
         }
         return TernError::NO_ERROR;
     }
 
     TernError _applySetDirectoryInfo(TernTime time, rocksdb::WriteBatch& batch, const SetDirectoryInfoEntry& entry, SetDirectoryInfoResp& resp) {
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
-        {
-            // allowSnapshot=true since we might want to influence deletion policies for already deleted
-            // directories.
-            TernError err = _initiateDirectoryModification(time, true, batch, entry.dirId, dirValue, dir);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        // allowSnapshot=true since we might want to influence deletion policies for already deleted
+        // directories.
+        auto dir = _initiateDirectoryModification(time, true, batch, entry.dirId);
+        if (!dir) {
+            return dir.error();
         }
 
         OwnedValue<DirectoryBody> newDir(entry.info);
         newDir.setVersion(0);
-        newDir.setOwnerId(dir().ownerId());
-        newDir.setMtime(dir().mtime());
-        newDir.setHashMode(dir().hashMode());
+        newDir.setOwnerId(dir->ownerId());
+        newDir.setMtime(dir->mtime());
+        newDir.setHashMode(dir->hashMode());
         {
             auto k = InodeIdKey::Static(entry.dirId);
             ROCKS_DB_CHECKED(batch.Put(_directoriesCf, k.toSlice(), newDir.toSlice()));
@@ -2728,14 +2639,11 @@ struct ShardDBImpl {
             k().setNameHash(nameHash);
             k().setName(entry.name.ref());
             k().setCreationTime(entry.creationTime);
-            std::string edgeValue;
-            auto status = _db->Get({}, _edgesCf, k.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
+            auto edge = DbGet<SnapshotEdgeBody>(_db, {}, _edgesCf, k.toSlice());
+            if (!edge) {
                 return TernError::NO_ERROR; // make the client's life easier
             }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<SnapshotEdgeBody> edge(edgeValue);
-            if (edge().targetIdWithOwned().extra()) {
+            if (edge->targetIdWithOwned().extra()) {
                 // TODO better error here?
                 return TernError::EDGE_NOT_FOUND; // unexpectedly owned
             }
@@ -2751,9 +2659,7 @@ struct ShardDBImpl {
         auto file = _getFile({}, entry.targetId);
         if (errorOf(file) == TernError::FILE_NOT_FOUND) {
             // if the file is already transient, we're done
-            std::string transientFileValue;
-            ExternalValue<TransientFileBody> transientFile;
-            TernError err = _getTransientFile({}, time, true, entry.targetId, transientFileValue, transientFile);
+            auto err = errorOf(_getTransientFile({}, time, true, entry.targetId));
             if (err == TernError::NO_ERROR) {
                 return TernError::NO_ERROR;
             } else if (err == TernError::FILE_NOT_FOUND) {
@@ -2768,11 +2674,11 @@ struct ShardDBImpl {
         // fetch dir, compute hash
         uint64_t nameHash;
         {
-            std::string dirValue;
-            ExternalValue<DirectoryBody> dir;
             // allowSnapshot=true since GC needs to be able to do this in snapshot dirs
-            TernError err = _initiateDirectoryModification(time, true, batch, entry.ownerId, dirValue, dir);
-            nameHash = EdgeKey::computeNameHash(dir().hashMode(), entry.name.ref());
+            TernError err = _initiateDirectoryModificationAndHash(time, true, batch, entry.ownerId, entry.name.ref(), nameHash);
+            if (err != TernError::NO_ERROR) {
+                return err;
+            }
         }
 
         // We need to check that the edge is still there, and that it still owns the
@@ -2785,14 +2691,11 @@ struct ShardDBImpl {
             k().setNameHash(nameHash);
             k().setName(entry.name.ref());
             k().setCreationTime(entry.creationTime);
-            std::string edgeValue;
-            auto status = _db->Get({}, _edgesCf, k.toSlice(), &edgeValue);
-            if (status.IsNotFound()) {
+            auto edge = DbGet<SnapshotEdgeBody>(_db, {}, _edgesCf, k.toSlice());
+            if (!edge) {
                 return TernError::EDGE_NOT_FOUND; // can't return TernError::NO_ERROR, since the transient file still exists
             }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<SnapshotEdgeBody> edge(edgeValue);
-            if (!edge().targetIdWithOwned().extra()) { // not owned
+            if (!edge->targetIdWithOwned().extra()) { // not owned
                 return TernError::EDGE_NOT_FOUND;
             }
             // we can proceed
@@ -2817,24 +2720,20 @@ struct ShardDBImpl {
     }
 
     TernError _applyRemoveSpanInitiate(TernTime time, rocksdb::WriteBatch& batch, const RemoveSpanInitiateEntry& entry, RemoveSpanInitiateResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> file;
-        {
-            TernError err = _initiateTransientFileModification(time, true, batch, entry.fileId, fileValue, file);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto file = _initiateTransientFileModification(time, true, batch, entry.fileId);
+        if (!file) {
+            return file.error();
         }
 
         // Exit early if file is empty. Crucial to do this with the size,
         // otherwise we might spend a lot of time poring through the SSTs
         // making sure there are no spans.
-        if (file().fileSize() == 0) {
+        if (file->fileSize() == 0) {
             LOG_DEBUG(_env, "exiting early from remove span since file is empty");
             return TernError::FILE_EMPTY;
         }
 
-        LOG_DEBUG(_env, "deleting span from file %s of size %s", entry.fileId, file().fileSize());
+        LOG_DEBUG(_env, "deleting span from file %s of size %s", entry.fileId, file->fileSize());
 
         // Fetch the last span
         std::unique_ptr<rocksdb::Iterator> spanIt(_db->NewIterator({}, _spansCf));
@@ -2843,7 +2742,7 @@ struct ShardDBImpl {
         {
             StaticValue<SpanKey> endKey;
             endKey().setFileId(entry.fileId);
-            endKey().setOffset(file().fileSize());
+            endKey().setOffset(file->fileSize());
             // TODO apply iteration bound
             spanIt->SeekForPrev(endKey.toSlice());
             ROCKS_DB_CHECKED(spanIt->status());
@@ -2857,10 +2756,10 @@ struct ShardDBImpl {
         // If the span is blockless, the only thing we need to to do is remove it
         if (span().isInlineStorage()) {
             ROCKS_DB_CHECKED(batch.Delete(_spansCf, spanKey.toSlice()));
-            file().setFileSize(spanKey().offset());
+            file->setFileSize(spanKey().offset());
             {
                 auto k = InodeIdKey::Static(entry.fileId);
-                ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+                ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
             }
             return TernError::NO_ERROR;
         }
@@ -2870,10 +2769,10 @@ struct ShardDBImpl {
         // Otherwise, we need to condemn it first, and then certify the deletion.
         // Note that we allow to remove dirty spans -- this is important to deal well with
         // the case where a writer dies in the middle of adding a span.
-        file().setLastSpanState(SpanState::CONDEMNED);
+        file->setLastSpanState(SpanState::CONDEMNED);
         {
             auto k = InodeIdKey::Static(entry.fileId);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
         }
 
         // Fill in the response blocks
@@ -2898,9 +2797,8 @@ struct ShardDBImpl {
     }
 
     uint64_t _getNextBlockId() {
-        std::string v;
-        ROCKS_DB_CHECKED(_db->Get({}, _defaultCf, shardMetadataKey(&NEXT_BLOCK_ID_KEY), &v));
-        return ExternalValue<U64Value>(v)().u64();
+        auto v = DbGetExisting<U64Value>(_db, {}, _defaultCf, shardMetadataKey(&NEXT_BLOCK_ID_KEY));
+        return v.u64();
     }
 
     uint64_t _updateNextBlockId(TernTime time, uint64_t& nextBlockId) {
@@ -2941,13 +2839,9 @@ struct ShardDBImpl {
     }
 
     TernError _applyAddInlineSpan(TernTime time, rocksdb::WriteBatch& batch, const AddInlineSpanEntry& entry, AddInlineSpanResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> file;
-        {
-            TernError err = _initiateTransientFileModification(time, false, batch, entry.fileId, fileValue, file);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto file = _initiateTransientFileModification(time, false, batch, entry.fileId);
+        if (!file) {
+            return file.error();
         }
 
         // Special case -- for empty spans we have nothing to do
@@ -2960,7 +2854,7 @@ struct ShardDBImpl {
         spanKey().setOffset(entry.byteOffset);
 
         // Check that the file is where where we expect it
-        if (file().fileSize() != entry.byteOffset) {
+        if (file->fileSize() != entry.byteOffset) {
             // Special case: we're trying to add the same span again. This is acceptable
             // in the name of idempotency, but we return the blocks we've previously
             // computed.
@@ -2970,40 +2864,37 @@ struct ShardDBImpl {
             //
             // This is since we need to be certain that we don't leak blocks. So either
             // the client needs to migrate the blocks, or just throw away the file.
-            if (file().fileSize() == entry.byteOffset+entry.size) {
-                std::string spanValue;
-                auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-                if (status.IsNotFound()) {
+            if (file->fileSize() == entry.byteOffset+entry.size) {
+                auto existingSpan = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+                if (!existingSpan) {
                     LOG_DEBUG(_env, "file size does not match, but could not find existing span");
                     return TernError::SPAN_NOT_FOUND;
                 }
-                ROCKS_DB_CHECKED(status);
-                ExternalValue<SpanBody> existingSpan(spanValue);
                 if (
-                    existingSpan().spanSize() != entry.size ||
-                    !existingSpan().isInlineStorage()||
-                    existingSpan().crc() != entry.crc ||
-                    existingSpan().inlineBody() != entry.body
+                    existingSpan->spanSize() != entry.size ||
+                    !existingSpan->isInlineStorage()||
+                    existingSpan->crc() != entry.crc ||
+                    existingSpan->inlineBody() != entry.body
                 ) {
                     LOG_DEBUG(_env, "file size does not match, and existing span does not match");
                     return TernError::SPAN_NOT_FOUND;
                 }
                 return TernError::NO_ERROR;
             }
-            LOG_DEBUG(_env, "expecting file size %s, but got %s, returning span not found", entry.byteOffset, file().fileSize());
+            LOG_DEBUG(_env, "expecting file size %s, but got %s, returning span not found", entry.byteOffset, file->fileSize());
             return TernError::SPAN_NOT_FOUND;
         }
 
         // We're actually adding a new span -- the span state must be clean.
-        if (file().lastSpanState() != SpanState::CLEAN) {
+        if (file->lastSpanState() != SpanState::CLEAN) {
             return TernError::LAST_SPAN_STATE_NOT_CLEAN;
         }
 
         // Update the file with the new file size, no need to set the thing to dirty since it's inline
-        file().setFileSize(entry.byteOffset+entry.size);
+        file->setFileSize(entry.byteOffset+entry.size);
         {
             auto k = InodeIdKey::Static(entry.fileId);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
         }
 
         // Now manufacture and add the span
@@ -3019,13 +2910,9 @@ struct ShardDBImpl {
     }
 
     TernError _applyAddSpanInitiate(TernTime time, rocksdb::WriteBatch& batch, const AddSpanAtLocationInitiateEntry& entry, AddSpanAtLocationInitiateResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> file;
-        {
-            TernError err = _initiateTransientFileModification(time, false, batch, entry.fileId, fileValue, file);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto file = _initiateTransientFileModification(time, false, batch, entry.fileId);
+        if (!file) {
+            return file.error();
         }
 
         StaticValue<SpanKey> spanKey;
@@ -3033,7 +2920,7 @@ struct ShardDBImpl {
         spanKey().setOffset(entry.byteOffset);
 
         // Check that the file is where where we expect it
-        if (file().fileSize() != entry.byteOffset) {
+        if (file->fileSize() != entry.byteOffset) {
             // Special case: we're trying to add the same span again. This is acceptable
             // in the name of idempotency, but we return the blocks we've previously
             // computed.
@@ -3043,46 +2930,43 @@ struct ShardDBImpl {
             //
             // This is since we need to be certain that we don't leak blocks. So either
             // the client needs to migrate the blocks, or just throw away the file.
-            if (file().fileSize() == entry.byteOffset+entry.size) {
-                std::string spanValue;
-                auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-                if (status.IsNotFound()) {
+            if (file->fileSize() == entry.byteOffset+entry.size) {
+                auto existingSpan = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+                if (!existingSpan) {
                     LOG_DEBUG(_env, "file size does not match, but could not find existing span");
                     return TernError::SPAN_NOT_FOUND;
                 }
-                ROCKS_DB_CHECKED(status);
-                ExternalValue<SpanBody> existingSpan(spanValue);
                 if (
-                    existingSpan().spanSize() != entry.size ||
-                    existingSpan().isInlineStorage() ||
-                    existingSpan().crc() != entry.crc ||
-                    existingSpan().locationCount() != 1 ||
-                    existingSpan().blocksBodyReadOnly(0).cellSize() != entry.cellSize ||
-                    existingSpan().blocksBodyReadOnly(0).stripes() != entry.stripes ||
-                    existingSpan().blocksBodyReadOnly(0).parity() != entry.parity ||
-                    existingSpan().blocksBodyReadOnly(0).location() != entry.locationId
+                    existingSpan->spanSize() != entry.size ||
+                    existingSpan->isInlineStorage() ||
+                    existingSpan->crc() != entry.crc ||
+                    existingSpan->locationCount() != 1 ||
+                    existingSpan->blocksBodyReadOnly(0).cellSize() != entry.cellSize ||
+                    existingSpan->blocksBodyReadOnly(0).stripes() != entry.stripes ||
+                    existingSpan->blocksBodyReadOnly(0).parity() != entry.parity ||
+                    existingSpan->blocksBodyReadOnly(0).location() != entry.locationId
                 ) {
                     LOG_DEBUG(_env, "file size does not match, and existing span does not match");
                     return TernError::SPAN_NOT_FOUND;
                 }
-                _fillInAddSpanInitiate(existingSpan().blocksBodyReadOnly(0), resp.resp);
+                _fillInAddSpanInitiate(existingSpan->blocksBodyReadOnly(0), resp.resp);
                 return TernError::NO_ERROR;
             }
-            LOG_DEBUG(_env, "expecting file size %s, but got %s, returning span not found", entry.byteOffset, file().fileSize());
+            LOG_DEBUG(_env, "expecting file size %s, but got %s, returning span not found", entry.byteOffset, file->fileSize());
             return TernError::SPAN_NOT_FOUND;
         }
 
         // We're actually adding a new span -- the span state must be clean.
-        if (file().lastSpanState() != SpanState::CLEAN) {
+        if (file->lastSpanState() != SpanState::CLEAN) {
             return TernError::LAST_SPAN_STATE_NOT_CLEAN;
         }
 
         // Update the file with the new file size and set the last span state to dirty
-        file().setFileSize(entry.byteOffset+entry.size);
-        file().setLastSpanState(SpanState::DIRTY);
+        file->setFileSize(entry.byteOffset+entry.size);
+        file->setLastSpanState(SpanState::DIRTY);
         {
             auto k = InodeIdKey::Static(entry.fileId);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
         }
 
         // Now manufacture and add the span, also recording the blocks
@@ -3178,13 +3062,9 @@ struct ShardDBImpl {
     }
 
     TernError _applyAddSpanCertify(TernTime time, rocksdb::WriteBatch& batch, const AddSpanCertifyEntry& entry, AddSpanCertifyResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> file;
-        {
-            TernError err = _initiateTransientFileModification(time, false, batch, entry.fileId, fileValue, file);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto file = _initiateTransientFileModification(time, false, batch, entry.fileId);
+        if (!file) {
+            return file.error();
         }
 
         StaticValue<SpanKey> spanKey;
@@ -3194,30 +3074,27 @@ struct ShardDBImpl {
         // Make sure the existing span exists, exit early if we're already done with
         // it, verify the proofs.
         {
-            std::string spanValue;
-            auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-            if (status.IsNotFound()) {
+            auto span = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+            if (!span) {
                 return TernError::SPAN_NOT_FOUND;
             }
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<SpanBody> span(spanValue);
             // "Is the span still there"
-            if (file().fileSize() > entry.byteOffset+span().spanSize()) {
+            if (file->fileSize() > entry.byteOffset+span->spanSize()) {
                 return TernError::NO_ERROR; // already certified (we're past it)
             }
-            if (file().lastSpanState() == SpanState::CLEAN) {
+            if (file->lastSpanState() == SpanState::CLEAN) {
                 return TernError::NO_ERROR; // already certified
             }
-            if (file().lastSpanState() == SpanState::CONDEMNED) {
+            if (file->lastSpanState() == SpanState::CONDEMNED) {
                 return TernError::SPAN_NOT_FOUND; // we could probably have a better error here
             }
-            ALWAYS_ASSERT(file().lastSpanState() == SpanState::DIRTY);
+            ALWAYS_ASSERT(file->lastSpanState() == SpanState::DIRTY);
             // Now verify the proofs
-            if (span().isInlineStorage()) {
+            if (span->isInlineStorage()) {
                 return TernError::CANNOT_CERTIFY_BLOCKLESS_SPAN;
             }
-            ALWAYS_ASSERT(span().locationCount() == 1);
-            auto blocks = span().blocksBodyReadOnly(0);
+            ALWAYS_ASSERT(span->locationCount() == 1);
+            auto blocks = span->blocksBodyReadOnly(0);
             if (blocks.parity().blocks() != entry.proofs.els.size()) {
                 return TernError::BAD_NUMBER_OF_BLOCKS_PROOFS;
             }
@@ -3232,10 +3109,10 @@ struct ShardDBImpl {
         }
 
         // Okay, now we can update the file to mark the last span as clean
-        file().setLastSpanState(SpanState::CLEAN);
+        file->setLastSpanState(SpanState::CLEAN);
         {
             auto k = InodeIdKey::Static(entry.fileId);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
         }
 
         // We're done.
@@ -3244,41 +3121,35 @@ struct ShardDBImpl {
 
     TernError _applyAddSpanLocation(TernTime time, rocksdb::WriteBatch& batch, const AddSpanLocationEntry& entry, AddSpanLocationResp& resp) {
         {
-            TernError err = errorOf(_getFile({}, entry.fileId2));
+            auto err = errorOf(_getFile({}, entry.fileId2));
             if (err != TernError::NO_ERROR) {
                 return err;
             }
         }
 
-        std::string sourceFileValue;
-        ExternalValue<TransientFileBody> sourceFile;
-        {
-            TernError err = _initiateTransientFileModification(time, false, batch, entry.fileId1, sourceFileValue, sourceFile);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto sourceFile = _initiateTransientFileModification(time, false, batch, entry.fileId1);
+        if (!sourceFile) {
+            return sourceFile.error();
         }
-        if (sourceFile().lastSpanState() != SpanState::CLEAN) {
+        if (sourceFile->lastSpanState() != SpanState::CLEAN) {
             return TernError::LAST_SPAN_STATE_NOT_CLEAN;
         }
 
         StaticValue<SpanKey> destinationSpanKey;
-        std::string destinationSpanValue;
-        ExternalValue<SpanBody> destinationSpan;
-        if (!_fetchSpan(entry.fileId2, entry.byteOffset2, destinationSpanKey, destinationSpanValue, destinationSpan)) {
+        auto destinationSpan = _fetchSpan(entry.fileId2, entry.byteOffset2, destinationSpanKey);
+        if (!destinationSpan) {
             return TernError::SPAN_NOT_FOUND;
         }
-        if (destinationSpan().isInlineStorage()) {
+        if (destinationSpan->isInlineStorage()) {
             return TernError::ADD_SPAN_LOCATION_INLINE_STORAGE;
 
         }
 
         StaticValue<SpanKey> sourceSpanKey;
-        std::string sourceSpanValue;
-        ExternalValue<SpanBody> sourceSpan;
-        if (!_fetchSpan(entry.fileId1, entry.byteOffset1, sourceSpanKey, sourceSpanValue, sourceSpan)) {
+        auto sourceSpan = _fetchSpan(entry.fileId1, entry.byteOffset1, sourceSpanKey);
+        if (!sourceSpan) {
             // we could have completed the operation already. check for that
-            uint8_t locIdx = destinationSpan().findBlocksLocIdx(entry.blocks1.els);
+            uint8_t locIdx = destinationSpan->findBlocksLocIdx(entry.blocks1.els);
             if (locIdx != SpanBody::INVALID_LOCATION_IDX) {
                 // the blocks are already there return no error for idempotency
                 return TernError::NO_ERROR;
@@ -3286,35 +3157,35 @@ struct ShardDBImpl {
             return TernError::SPAN_NOT_FOUND;
         }
 
-        if (sourceSpan().isInlineStorage()) {
+        if (sourceSpan->isInlineStorage()) {
 
             return TernError::SWAP_SPANS_INLINE_STORAGE;
         }
 
         // check that size and crc is the same
-        if (sourceSpan().spanSize() != destinationSpan().spanSize()) {
+        if (sourceSpan->spanSize() != destinationSpan->spanSize()) {
             return TernError::ADD_SPAN_LOCATION_MISMATCHING_SIZE;
         }
-        if (sourceSpan().crc() != destinationSpan().crc()) {
+        if (sourceSpan->crc() != destinationSpan->crc()) {
             return TernError::ADD_SPAN_LOCATION_MISMATCHING_CRC;
         }
 
         // Fetch span state
-        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + sourceSpan().spanSize());
+        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + sourceSpan->spanSize());
         if (state1 != SpanState::CLEAN) {
             return TernError::ADD_SPAN_LOCATION_NOT_CLEAN;
         }
 
         // we should only be adding one location
-        if (sourceSpan().locationCount() != 1) {
+        if (sourceSpan->locationCount() != 1) {
             return TernError::TRANSIENT_LOCATION_COUNT;
         }
 
-        auto blocksSource = sourceSpan().blocksBodyReadOnly(0);
+        auto blocksSource = sourceSpan->blocksBodyReadOnly(0);
 
         // check if we already added this location
-        for (uint8_t i = 0; i < destinationSpan().locationCount(); ++i) {
-            auto blocksDestination = destinationSpan().blocksBodyReadOnly(i);
+        for (uint8_t i = 0; i < destinationSpan->locationCount(); ++i) {
+            auto blocksDestination = destinationSpan->blocksBodyReadOnly(i);
             if (blocksDestination.location() != blocksSource.location()) {
                 continue;
             }
@@ -3330,12 +3201,12 @@ struct ShardDBImpl {
 
 
 
-        sourceFile().setFileSize(sourceFile().fileSize() - sourceSpan().spanSize());
+        sourceFile->setFileSize(sourceFile->fileSize() - sourceSpan->spanSize());
         {
             auto k = InodeIdKey::Static(entry.fileId1);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), sourceFile.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), sourceFile->toSlice()));
         }
-        OwnedValue<SpanBody> newDestinationSpan(destinationSpan(), blocksSource);
+        OwnedValue<SpanBody> newDestinationSpan(*destinationSpan, blocksSource);
         // now persist new state in destination
         ROCKS_DB_CHECKED(batch.Put(_spansCf, destinationSpanKey.toSlice(), newDestinationSpan.toSlice()));
         // and delete span at source
@@ -3350,10 +3221,7 @@ struct ShardDBImpl {
         auto file = _getFile({}, entry.id);
         if (errorOf(file) == TernError::FILE_NOT_FOUND) {
             // if it's already transient, we're done
-            std::string transientFileValue;
-            ExternalValue<TransientFileBody> transientFile;
-            TernError err = _getTransientFile({}, time, true, entry.id, transientFileValue, transientFile);
-            if (err == TernError::NO_ERROR) {
+            if (_getTransientFile({}, time, true, entry.id)) {
                 return TernError::NO_ERROR;
             }
         }
@@ -3379,60 +3247,48 @@ struct ShardDBImpl {
     }
 
     TernError _applyScrapTransientFile(TernTime time, rocksdb::WriteBatch& batch, const ScrapTransientFileEntry& entry, ScrapTransientFileResp& resp) {
-        std::string transientValue;
-        ExternalValue<TransientFileBody> transientBody;
-        TernError err = _getTransientFile({}, time, true, entry.id, transientValue, transientBody);
-        if (err != TernError::NO_ERROR) {
-            return err;
+        auto transientBody = _getTransientFile<OwnedValue>({}, time, true, entry.id);
+        if (!transientBody) {
+            return transientBody.error();
         }
 
-        transientBody().setDeadline(entry.deadlineTime);
+        transientBody->setDeadline(entry.deadlineTime);
         {
             auto k = InodeIdKey::Static(entry.id);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientBody.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientBody->toSlice()));
         }
         return TernError::NO_ERROR;
     }
 
     TernError _applyRemoveSpanCertify(TernTime time, rocksdb::WriteBatch& batch, const RemoveSpanCertifyEntry& entry, RemoveSpanCertifyResp& resp) {
-        std::string fileValue;
-        ExternalValue<TransientFileBody> file;
-        {
-            TernError err = _initiateTransientFileModification(time, true, batch, entry.fileId, fileValue, file);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto file = _initiateTransientFileModification(time, true, batch, entry.fileId);
+        if (!file) {
+            return file.error();
         }
 
         // Fetch span
         StaticValue<SpanKey> spanKey;
         spanKey().setFileId(entry.fileId);
         spanKey().setOffset(entry.byteOffset);
-        std::string spanValue;
-        ExternalValue<SpanBody> span;
-        {
-            auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-            if (status.IsNotFound()) {
-                LOG_DEBUG(_env, "skipping removal of span for file %s, offset %s, since we're already done", entry.fileId, entry.byteOffset);
-                return TernError::NO_ERROR; // already done
-            }
-            ROCKS_DB_CHECKED(status);
-            span = ExternalValue<SpanBody>(spanValue);
+        auto span = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+        if (!span) {
+            LOG_DEBUG(_env, "skipping removal of span for file %s, offset %s, since we're already done", entry.fileId, entry.byteOffset);
+            return TernError::NO_ERROR; // already done
         }
 
-        if (span().isInlineStorage()) {
+        if (span->isInlineStorage()) {
             return TernError::CANNOT_CERTIFY_BLOCKLESS_SPAN;
         }
 
         // Make sure we're condemned
-        if (file().lastSpanState() != SpanState::CONDEMNED) {
+        if (file->lastSpanState() != SpanState::CONDEMNED) {
             return TernError::SPAN_NOT_FOUND; // TODO maybe better error?
         }
 
         // Verify proofs
         uint8_t entryBlockIdx = 0;
-        for (uint8_t i = 0; i < span().locationCount(); ++i) {
-            auto blocks = span().blocksBodyReadOnly(i);
+        for (uint8_t i = 0; i < span->locationCount(); ++i) {
+            auto blocks = span->blocksBodyReadOnly(i);
             if (entry.proofs.els.size() - entryBlockIdx < blocks.parity().blocks()) {
                 return TernError::BAD_NUMBER_OF_BLOCKS_PROOFS;
             }
@@ -3462,9 +3318,9 @@ struct ShardDBImpl {
         ROCKS_DB_CHECKED(batch.Delete(_spansCf, spanKey.toSlice()));
         {
             auto k = InodeIdKey::Static(entry.fileId);
-            file().setLastSpanState(SpanState::CLEAN);
-            file().setFileSize(spanKey().offset());
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file.toSlice()));
+            file->setLastSpanState(SpanState::CLEAN);
+            file->setFileSize(spanKey().offset());
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), file->toSlice()));
         }
 
         return TernError::NO_ERROR;
@@ -3492,17 +3348,14 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    bool _fetchSpan(InodeId fileId, uint64_t byteOffset, StaticValue<SpanKey>& spanKey, std::string& spanValue, ExternalValue<SpanBody>& span) {
+    Optional<OwnedValue<SpanBody>> _fetchSpan(InodeId fileId, uint64_t byteOffset, StaticValue<SpanKey>& spanKey) {
         spanKey().setFileId(fileId);
         spanKey().setOffset(byteOffset);
-        auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-        if (status.IsNotFound()) {
+        auto span = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+        if (!span) {
             LOG_DEBUG(_env, "could not find span at offset %s in file %s", byteOffset, fileId);
-            return false;
         }
-        ROCKS_DB_CHECKED(status);
-        span = ExternalValue<SpanBody>(spanValue);
-        return true;
+        return span;
     }
 
     SpanState _fetchSpanState(TernTime time, InodeId fileId, uint64_t spanEnd) {
@@ -3513,12 +3366,9 @@ struct ShardDBImpl {
             return SpanState::CLEAN;
         }
         // couldn't find normal file, must be transient
-        std::string transientValue;
-        ExternalValue<TransientFileBody> transientFile;
-        err = _getTransientFile({}, time, true, fileId, transientValue, transientFile);
-        ALWAYS_ASSERT(err == TernError::NO_ERROR);
-        if (spanEnd == transientFile().fileSize()) {
-            return transientFile().lastSpanState();
+        auto transientFile = _getTransientFile({}, time, true, fileId);
+        if (spanEnd == transientFile.value().fileSize()) {
+            return transientFile->lastSpanState();
         } else {
             return SpanState::CLEAN;
         }
@@ -3527,24 +3377,22 @@ struct ShardDBImpl {
     TernError _applySwapBlocks(TernTime time, rocksdb::WriteBatch& batch, const SwapBlocksEntry& entry, SwapBlocksResp& resp) {
         // Fetch spans
         StaticValue<SpanKey> span1Key;
-        std::string span1Value;
-        ExternalValue<SpanBody> span1;
-        if (!_fetchSpan(entry.fileId1, entry.byteOffset1, span1Key, span1Value, span1)) {
+        auto span1 = _fetchSpan(entry.fileId1, entry.byteOffset1, span1Key);
+        if (!span1) {
             return TernError::SPAN_NOT_FOUND;
         }
         StaticValue<SpanKey> span2Key;
-        std::string span2Value;
-        ExternalValue<SpanBody> span2;
-        if (!_fetchSpan(entry.fileId2, entry.byteOffset2, span2Key, span2Value, span2)) {
+        auto span2 = _fetchSpan(entry.fileId2, entry.byteOffset2, span2Key);
+        if (!span2) {
             return TernError::SPAN_NOT_FOUND;
         }
-        if (span1().isInlineStorage() || span2().isInlineStorage()) {
+        if (span1->isInlineStorage() || span2->isInlineStorage()) {
             return TernError::SWAP_BLOCKS_INLINE_STORAGE;
         }
 
         // Fetch span state
-        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + span1().spanSize());
-        auto state2 = _fetchSpanState(time, entry.fileId2, entry.byteOffset2 + span2().spanSize());
+        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + span1->spanSize());
+        auto state2 = _fetchSpanState(time, entry.fileId2, entry.byteOffset2 + span2->spanSize());
         // We don't want to put not-certified blocks in clean spans, or similar
         if (state1 != state2) {
             return TernError::SWAP_BLOCKS_MISMATCHING_STATE;
@@ -3564,20 +3412,20 @@ struct ShardDBImpl {
             return {-1,-1};
         };
         BlockBody block1;
-        auto block1Ix = findBlock(span1(), entry.blockId1, block1);
+        auto block1Ix = findBlock(*span1, entry.blockId1, block1);
         BlockBody block2;
-        auto block2Ix = findBlock(span2(), entry.blockId2, block2);
+        auto block2Ix = findBlock(*span2, entry.blockId2, block2);
         if (block1Ix.first < 0 || block2Ix.first < 0) {
             // if neither are found, check if we haven't swapped already, for idempotency
             if (block1Ix.first < 0 && block2Ix.first < 0) {
-                if (findBlock(span1(), entry.blockId2, block2).first >= 0 && findBlock(span2(), entry.blockId1, block1).first >= 0) {
+                if (findBlock(*span1, entry.blockId2, block2).first >= 0 && findBlock(*span2, entry.blockId1, block1).first >= 0) {
                     return TernError::NO_ERROR;
                 }
             }
             return TernError::BLOCK_NOT_FOUND;
         }
-        auto blocks1 = span1().blocksBodyReadOnly(block1Ix.first);
-        auto blocks2 = span2().blocksBodyReadOnly(block2Ix.first);
+        auto blocks1 = span1->blocksBodyReadOnly(block1Ix.first);
+        auto blocks2 = span2->blocksBodyReadOnly(block2Ix.first);
         uint32_t blockSize1 = blocks1.cellSize()*blocks1.stripes();
         uint32_t blockSize2 = blocks2.cellSize()*blocks2.stripes();
         if (blockSize1 != blockSize2) {
@@ -3627,8 +3475,8 @@ struct ShardDBImpl {
         _addBlockServicesToFiles(batch, block2.blockService(), entry.fileId2, -1);
         // Finally, swap the blocks
         swapBlocks(block1, block2);
-        ROCKS_DB_CHECKED(batch.Put(_spansCf, span1Key.toSlice(), span1.toSlice()));
-        ROCKS_DB_CHECKED(batch.Put(_spansCf, span2Key.toSlice(), span2.toSlice()));
+        ROCKS_DB_CHECKED(batch.Put(_spansCf, span1Key.toSlice(), span1->toSlice()));
+        ROCKS_DB_CHECKED(batch.Put(_spansCf, span2Key.toSlice(), span2->toSlice()));
         return TernError::NO_ERROR;
     }
 
@@ -3640,70 +3488,70 @@ struct ShardDBImpl {
         // Reads don't see the batch, so a span with several items is changed in
         // memory and written once at the end.
         struct TargetSpan {
-            std::string value;
+            OwnedValue<SpanBody> value;
             bool changed = false;
         };
         std::map<std::pair<uint64_t, uint64_t>, TargetSpan> targets;
-        std::string scratchValue;
-        ExternalValue<TransientFileBody> scratch;
+        // Got when the first span is taken from it (see takenSize).
+        Optional<OwnedValue<TransientFileBody>> scratch;
         uint64_t takenFrom = std::numeric_limits<uint64_t>::max();
         uint64_t takenSize = 0;
         auto cache = _blockServicesCache.getCache();
         for (const auto& item : entry.blocks.els) {
-            auto [target, fetched] = targets.try_emplace({item.fileId.u64, item.byteOffset});
-            ExternalValue<SpanBody> span;
-            if (fetched) {
-                auto err = _getReplaceTargetSpan({}, item.fileId, item.byteOffset, target->second.value, span);
-                if (err != TernError::NO_ERROR) {
-                    return err;
+            std::pair<uint64_t, uint64_t> targetKey(item.fileId.u64, item.byteOffset);
+            auto target = targets.find(targetKey);
+            if (target == targets.end()) {
+                auto read = _getReplaceTargetSpan({}, item.fileId, item.byteOffset);
+                if (!read) {
+                    return read.error();
                 }
-            } else {
-                span = ExternalValue<SpanBody>(target->second.value);
+                target = targets.emplace(targetKey, TargetSpan{std::move(*read)}).first;
             }
-            if (_replaceBlockDone(span(), item)) {
+            auto& span = target->second.value;
+            if (_replaceBlockDone(span, item)) {
                 continue;
             }
             auto err = _checkSpanReplaceable({}, time, item.fileId, item.byteOffset, span);
             if (err != TernError::NO_ERROR) {
                 return err;
             }
-            auto oldIx = _findSpanBlock(span(), item.oldBlockId);
+            auto oldIx = _findSpanBlock(span, item.oldBlockId);
             if (!oldIx) {
                 return TernError::BLOCK_NOT_FOUND;
             }
             auto [locIx, blockIx] = *oldIx;
             // Check that the block is in the blockservice `oldBlockServiceId` that
             // prepare already verified is decomissioned.
-            if (span().blocksBodyReadOnly(locIx).block(blockIx).blockService() != item.oldBlockServiceId) {
+            if (span.blocksBodyReadOnly(locIx).block(blockIx).blockService() != item.oldBlockServiceId) {
                 return TernError::MALFORMED_REQUEST;
             }
 
             if (takenSize == 0) {
-                err = _initiateTransientFileModification(time, false, batch, entry.scratchId, scratchValue, scratch);
-                if (err != TernError::NO_ERROR) {
-                    return err;
+                auto initiated = _initiateTransientFileModification(time, false, batch, entry.scratchId);
+                if (!initiated) {
+                    return initiated.error();
                 }
-                if (scratch().lastSpanState() != SpanState::CLEAN) {
+                if (initiated->lastSpanState() != SpanState::CLEAN) {
                     return TernError::LAST_SPAN_STATE_NOT_CLEAN;
                 }
+                scratch = std::move(*initiated);
             }
             StaticValue<SpanKey> scratchKey;
-            std::string scratchSpanValue;
-            ExternalValue<SpanBody> scratchSpan;
-            if (!_fetchSpan(entry.scratchId, item.scratchByteOffset, scratchKey, scratchSpanValue, scratchSpan)) {
+            auto scratchSpan = _fetchSpan(entry.scratchId, item.scratchByteOffset, scratchKey);
+            if (!scratchSpan) {
                 return TernError::SPAN_NOT_FOUND;
             }
             // Deleting the span must not leave any other block behind
-            if (scratchSpan().isInlineStorage() || scratchSpan().locationCount() != 1 || scratchSpan().blocksBodyReadOnly(0).parity().blocks() != 1) {
+            if (scratchSpan->isInlineStorage() || scratchSpan->locationCount() != 1 || scratchSpan->blocksBodyReadOnly(0).parity().blocks() != 1) {
                 return TernError::BAD_SPAN_BODY;
             }
-            auto newBlocks = scratchSpan().blocksBodyReadOnly(0);
+            auto newBlocks = scratchSpan->blocksBodyReadOnly(0);
             auto newBlock = newBlocks.block(0);
             if (newBlock.blockId() != item.newBlockId) {
                 return TernError::BLOCK_NOT_FOUND;
             }
 
-            auto blocks = span().blocksBodyReadOnly(locIx);
+            auto blocks = span.blocksBodyReadOnly(locIx);
             auto oldBlock = blocks.block(blockIx);
             if (blocks.cellSize()*blocks.stripes() != newBlocks.cellSize()*newBlocks.stripes()) {
                 return TernError::REPLACE_BLOCKS_MISMATCHING_SIZE;
@@ -3736,7 +3584,7 @@ struct ShardDBImpl {
             target->second.changed = true;
             ROCKS_DB_CHECKED(batch.Delete(_spansCf, scratchKey.toSlice()));
             takenFrom = std::min(takenFrom, item.scratchByteOffset);
-            takenSize += scratchSpan().spanSize();
+            takenSize += scratchSpan->spanSize();
         }
 
         for (auto& [key, target] : targets) {
@@ -3746,7 +3594,7 @@ struct ShardDBImpl {
             StaticValue<SpanKey> spanKey;
             spanKey().setFileId(InodeId::FromU64(key.first));
             spanKey().setOffset(key.second);
-            ROCKS_DB_CHECKED(batch.Put(_spansCf, spanKey.toSlice(), rocksdb::Slice(target.value)));
+            ROCKS_DB_CHECKED(batch.Put(_spansCf, spanKey.toSlice(), target.value.toSlice()));
         }
 
         if (takenSize == 0) {
@@ -3756,64 +3604,52 @@ struct ShardDBImpl {
         // truncated rather than left with a hole. Spans don't overlap, so they
         // are the last ones exactly when they add up to everything from the
         // lowest to the end of the file.
-        if (takenFrom + takenSize != scratch().fileSize()) {
+        if (takenFrom + takenSize != scratch.value().fileSize()) {
             return TernError::MALFORMED_REQUEST;
         }
-        scratch().setFileSize(takenFrom);
-        ROCKS_DB_CHECKED(batch.Put(_transientCf, InodeIdKey::Static(entry.scratchId).toSlice(), scratch.toSlice()));
+        scratch->setFileSize(takenFrom);
+        ROCKS_DB_CHECKED(batch.Put(_transientCf, InodeIdKey::Static(entry.scratchId).toSlice(), scratch->toSlice()));
         return TernError::NO_ERROR;
     }
 
     TernError _applyMoveSpan(TernTime time, rocksdb::WriteBatch& batch, const MoveSpanEntry& entry, MoveSpanResp& resp) {
         // fetch files
-        std::string transientValue1;
-        ExternalValue<TransientFileBody> transientFile1;
-        {
-            TernError err = _initiateTransientFileModification(time, true, batch, entry.fileId1, transientValue1, transientFile1);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto transientFile1 = _initiateTransientFileModification(time, true, batch, entry.fileId1);
+        if (!transientFile1) {
+            return transientFile1.error();
         }
-        std::string transientValue2;
-        ExternalValue<TransientFileBody> transientFile2;
-        {
-            TernError err = _initiateTransientFileModification(time, true, batch, entry.fileId2, transientValue2, transientFile2);
-            if (err != TernError::NO_ERROR) {
-                return err;
-            }
+        auto transientFile2 = _initiateTransientFileModification(time, true, batch, entry.fileId2);
+        if (!transientFile2) {
+            return transientFile2.error();
         }
         // We might have already moved this, need to be idempotent.
         LOG_DEBUG(_env, "movespan: spanSize=%s offset1=%s offset2=%s", entry.spanSize, entry.byteOffset1, entry.byteOffset2);
-        LOG_DEBUG(_env, "movespan: size1=%s state1=%s size2=%s state2=%s", transientFile1().fileSize(), transientFile1().lastSpanState(), transientFile2().fileSize(), transientFile2().lastSpanState());
+        LOG_DEBUG(_env, "movespan: size1=%s state1=%s size2=%s state2=%s", transientFile1->fileSize(), transientFile1->lastSpanState(), transientFile2->fileSize(), transientFile2->lastSpanState());
         if (
-            transientFile1().fileSize() == entry.byteOffset1 && transientFile1().lastSpanState() == SpanState::CLEAN &&
-            transientFile2().fileSize() == entry.byteOffset2 + entry.spanSize && transientFile2().lastSpanState() == SpanState::DIRTY
+            transientFile1->fileSize() == entry.byteOffset1 && transientFile1->lastSpanState() == SpanState::CLEAN &&
+            transientFile2->fileSize() == entry.byteOffset2 + entry.spanSize && transientFile2->lastSpanState() == SpanState::DIRTY
         ) {
             return TernError::NO_ERROR;
         }
         if (
-            transientFile1().lastSpanState() != SpanState::DIRTY ||
-            transientFile1().fileSize() != entry.byteOffset1 + entry.spanSize ||
-            transientFile2().lastSpanState() != SpanState::CLEAN ||
-            transientFile2().fileSize() != entry.byteOffset2
+            transientFile1->lastSpanState() != SpanState::DIRTY ||
+            transientFile1->fileSize() != entry.byteOffset1 + entry.spanSize ||
+            transientFile2->lastSpanState() != SpanState::CLEAN ||
+            transientFile2->fileSize() != entry.byteOffset2
         ) {
             LOG_DEBUG(_env, "span not found because of offset checks");
             return TernError::SPAN_NOT_FOUND; // TODO better error?
         }
         // fetch span to move
         StaticValue<SpanKey> spanKey;
-        std::string spanValue;
         spanKey().setFileId(entry.fileId1);
         spanKey().setOffset(entry.byteOffset1);
-        auto status = _db->Get({}, _spansCf, spanKey.toSlice(), &spanValue);
-        if (status.IsNotFound()) {
+        auto span = DbGet<SpanBody>(_db, {}, _spansCf, spanKey.toSlice());
+        if (!span) {
             LOG_DEBUG(_env, "span not found in db (this should probably never happen)");
             return TernError::SPAN_NOT_FOUND;
         }
-        ROCKS_DB_CHECKED(status);
-        ExternalValue<SpanBody> span(spanValue);
-        ExternalValue<SpanBody> spanBody(spanValue);
-        if (spanBody().spanSize() != entry.spanSize) {
+        if (span->spanSize() != entry.spanSize) {
             LOG_DEBUG(_env, "span not found because of differing sizes");
             return TernError::SPAN_NOT_FOUND; // TODO better error
         }
@@ -3821,23 +3657,23 @@ struct ShardDBImpl {
         ROCKS_DB_CHECKED(batch.Delete(_spansCf, spanKey.toSlice()));
         spanKey().setFileId(entry.fileId2);
         spanKey().setOffset(entry.byteOffset2);
-        ROCKS_DB_CHECKED(batch.Put(_spansCf, spanKey.toSlice(), span.toSlice()));
+        ROCKS_DB_CHECKED(batch.Put(_spansCf, spanKey.toSlice(), span->toSlice()));
         // change size and dirtiness
-        transientFile1().setFileSize(transientFile1().fileSize() - span().spanSize());
-        transientFile1().setLastSpanState(SpanState::CLEAN);
+        transientFile1->setFileSize(transientFile1->fileSize() - span->spanSize());
+        transientFile1->setLastSpanState(SpanState::CLEAN);
         {
             auto k = InodeIdKey::Static(entry.fileId1);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientFile1.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientFile1->toSlice()));
         }
-        transientFile2().setFileSize(transientFile2().fileSize() + span().spanSize());
-        transientFile2().setLastSpanState(SpanState::DIRTY);
+        transientFile2->setFileSize(transientFile2->fileSize() + span->spanSize());
+        transientFile2->setLastSpanState(SpanState::DIRTY);
         {
             auto k = InodeIdKey::Static(entry.fileId2);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientFile2.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientFile2->toSlice()));
         }
-        ALWAYS_ASSERT(span().locationCount() == 1);
+        ALWAYS_ASSERT(span->locationCount() == 1);
         // record block count changes
-        auto blocksBody = span().blocksBodyReadOnly(0);
+        auto blocksBody = span->blocksBodyReadOnly(0);
         for (int i = 0; i < blocksBody.parity().blocks(); i++) {
             auto block = blocksBody.block(i);
             _addBlockServicesToFiles(batch, block.blockService(), entry.fileId1, -1);
@@ -3849,31 +3685,29 @@ struct ShardDBImpl {
 
     TernError _applySwapSpans(TernTime time, rocksdb::WriteBatch& batch, const SwapSpansEntry& entry, SwapSpansResp& resp) {
         StaticValue<SpanKey> span1Key;
-        std::string span1Value;
-        ExternalValue<SpanBody> span1;
-        if (!_fetchSpan(entry.fileId1, entry.byteOffset1, span1Key, span1Value, span1)) {
+        auto span1 = _fetchSpan(entry.fileId1, entry.byteOffset1, span1Key);
+        if (!span1) {
             return TernError::SPAN_NOT_FOUND;
         }
         StaticValue<SpanKey> span2Key;
-        std::string span2Value;
-        ExternalValue<SpanBody> span2;
-        if (!_fetchSpan(entry.fileId2, entry.byteOffset2, span2Key, span2Value, span2)) {
+        auto span2 = _fetchSpan(entry.fileId2, entry.byteOffset2, span2Key);
+        if (!span2) {
             return TernError::SPAN_NOT_FOUND;
         }
-        if (span1().isInlineStorage() || span2().isInlineStorage()) {
+        if (span1->isInlineStorage() || span2->isInlineStorage()) {
             return TernError::SWAP_SPANS_INLINE_STORAGE;
         }
 
         // check that size and crc is the same
-        if (span1().spanSize() != span2().spanSize()) {
+        if (span1->spanSize() != span2->spanSize()) {
             return TernError::SWAP_SPANS_MISMATCHING_SIZE;
         }
-        if (span1().crc() != span2().crc()) {
+        if (span1->crc() != span2->crc()) {
             return TernError::SWAP_SPANS_MISMATCHING_CRC;
         }
         // Fetch span state
-        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + span1().spanSize());
-        auto state2 = _fetchSpanState(time, entry.fileId2, entry.byteOffset2 + span2().spanSize());
+        auto state1 = _fetchSpanState(time, entry.fileId1, entry.byteOffset1 + span1->spanSize());
+        auto state2 = _fetchSpanState(time, entry.fileId2, entry.byteOffset2 + span2->spanSize());
         if (state1 != SpanState::CLEAN || state2 != SpanState::CLEAN) {
             return TernError::SWAP_SPANS_NOT_CLEAN;
         }
@@ -3889,10 +3723,10 @@ struct ShardDBImpl {
             }
             return true;
         };
-        if (blocksMatch(span1(), entry.blocks2) && blocksMatch(span2(), entry.blocks1)) {
+        if (blocksMatch(*span1, entry.blocks2) && blocksMatch(*span2, entry.blocks1)) {
             return TernError::NO_ERROR; // we're already done
         }
-        if (!(blocksMatch(span1(), entry.blocks1) && blocksMatch(span2(), entry.blocks2))) {
+        if (!(blocksMatch(*span1, entry.blocks1) && blocksMatch(*span2, entry.blocks2))) {
             return TernError::SWAP_SPANS_MISMATCHING_BLOCKS;
         }
         // we're ready to swap, first do the blocks bookkeeping
@@ -3906,11 +3740,11 @@ struct ShardDBImpl {
                 }
             }
         };
-        adjustBlockServices(span1(), entry.fileId2, entry.fileId1);
-        adjustBlockServices(span2(), entry.fileId1, entry.fileId2);
+        adjustBlockServices(*span1, entry.fileId2, entry.fileId1);
+        adjustBlockServices(*span2, entry.fileId1, entry.fileId2);
         // now do the swap
-        ROCKS_DB_CHECKED(batch.Put(_spansCf, span1Key.toSlice(), span2.toSlice()));
-        ROCKS_DB_CHECKED(batch.Put(_spansCf, span2Key.toSlice(), span1.toSlice()));
+        ROCKS_DB_CHECKED(batch.Put(_spansCf, span1Key.toSlice(), span2->toSlice()));
+        ROCKS_DB_CHECKED(batch.Put(_spansCf, span2Key.toSlice(), span1->toSlice()));
         return TernError::NO_ERROR;
     }
 
@@ -4152,45 +3986,38 @@ struct ShardDBImpl {
     }
 
     uint64_t _lastAppliedLogEntry(const rocksdb::ReadOptions& options) {
-        std::string value;
-        ROCKS_DB_CHECKED(_db->Get(options, shardMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY), &value));
-        ExternalValue<U64Value> v(value);
-        return v().u64();
+        auto v = DbGetExisting<U64Value>(_db, options, _defaultCf, shardMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY));
+        return v.u64();
     }
 
     TernTime _lastAppliedEntryTime(const rocksdb::ReadOptions& options) {
-        std::string value;
-        ROCKS_DB_CHECKED(_db->Get(options, shardMetadataKey(&LAST_APPLIED_ENTRY_TIME_KEY), &value));
-        ExternalValue<U64Value> v(value);
-        return TernTime(v().u64());
+        auto v = DbGetExisting<U64Value>(_db, options, _defaultCf, shardMetadataKey(&LAST_APPLIED_ENTRY_TIME_KEY));
+        return TernTime(v.u64());
     }
 
-    TernError _getDirectory(const rocksdb::ReadOptions& options, InodeId id, bool allowSnapshot, std::string& dirValue, ExternalValue<DirectoryBody>& dir) {
+    // V is ReadOnlyValue to only read the directory, OwnedValue to modify it.
+    template<template<typename> typename V = ReadOnlyValue>
+    Expected<V<DirectoryBody>, TernError> _getDirectory(const rocksdb::ReadOptions& options, InodeId id, bool allowSnapshot) {
         if (unlikely(id.type() != InodeType::DIRECTORY)) {
-            return TernError::TYPE_IS_NOT_DIRECTORY;
+            return Unexpected(TernError::TYPE_IS_NOT_DIRECTORY);
         }
         auto k = InodeIdKey::Static(id);
-        auto status = _db->Get(options, _directoriesCf, k.toSlice(), &dirValue);
-        if (status.IsNotFound()) {
-            return TernError::DIRECTORY_NOT_FOUND;
+        auto dir = DbGet<DirectoryBody>(_db, options, _directoriesCf, k.toSlice());
+        if (!dir) {
+            return Unexpected(TernError::DIRECTORY_NOT_FOUND);
         }
-        ROCKS_DB_CHECKED(status);
-        auto tmpDir = ExternalValue<DirectoryBody>(dirValue);
-        if (!allowSnapshot && (tmpDir().ownerId() == NULL_INODE_ID && id != ROOT_DIR_INODE_ID)) { // root dir never has an owner
-            return TernError::DIRECTORY_NOT_FOUND;
+        if (!allowSnapshot && (dir->ownerId() == NULL_INODE_ID && id != ROOT_DIR_INODE_ID)) { // root dir never has an owner
+            return Unexpected(TernError::DIRECTORY_NOT_FOUND);
         }
-        dir = tmpDir;
-        return TernError::NO_ERROR;
+        return std::move(*dir);
     }
 
     Expected<uint64_t, TernError> _getDirectoryAndHash(const rocksdb::ReadOptions& options, InodeId id, bool allowSnapshot, const BincodeBytesRef& name) {
-        std::string dirValue;
-        ExternalValue<DirectoryBody> dir;
-        TernError err = _getDirectory(options, id, allowSnapshot, dirValue, dir);
-        if (err != TernError::NO_ERROR) {
-            return Unexpected(err);
+        auto dir = _getDirectory(options, id, allowSnapshot);
+        if (!dir) {
+            return Unexpected(dir.error());
         }
-        return EdgeKey::computeNameHash(dir().hashMode(), name);
+        return EdgeKey::computeNameHash(dir->hashMode(), name);
     }
 
     // V is ReadOnlyValue to only read the file, OwnedValue to modify it.
@@ -4207,55 +4034,50 @@ struct ShardDBImpl {
         return std::move(*file);
     }
 
-    TernError _getTransientFile(const rocksdb::ReadOptions& options, TernTime time, bool allowPastDeadline, InodeId id, std::string& value, ExternalValue<TransientFileBody>& file) {
+    // V is ReadOnlyValue to only read the file, OwnedValue to modify it.
+    template<template<typename> typename V = ReadOnlyValue>
+    Expected<V<TransientFileBody>, TernError> _getTransientFile(const rocksdb::ReadOptions& options, TernTime time, bool allowPastDeadline, InodeId id) {
         if (id.type() != InodeType::FILE && id.type() != InodeType::SYMLINK) {
-            return TernError::TYPE_IS_DIRECTORY;
+            return Unexpected(TernError::TYPE_IS_DIRECTORY);
         }
         auto k = InodeIdKey::Static(id);
-        auto status = _db->Get(options, _transientCf, k.toSlice(), &value);
-        if (status.IsNotFound()) {
-            return TernError::FILE_NOT_FOUND;
+        auto file = DbGet<TransientFileBody>(_db, options, _transientCf, k.toSlice());
+        if (!file) {
+            return Unexpected(TernError::FILE_NOT_FOUND);
         }
-        ROCKS_DB_CHECKED(status);
-        auto tmpFile = ExternalValue<TransientFileBody>(value);
-        if (!allowPastDeadline && time > tmpFile().deadline()) {
+        if (!allowPastDeadline && time > file->deadline()) {
             // this should be fairly uncommon
-            LOG_INFO(_env, "not picking up transient file %s since its deadline %s is past the log entry time %s", id, tmpFile().deadline(), time);
-            return TernError::FILE_NOT_FOUND;
+            LOG_INFO(_env, "not picking up transient file %s since its deadline %s is past the log entry time %s", id, file->deadline(), time);
+            return Unexpected(TernError::FILE_NOT_FOUND);
         }
-        file = tmpFile;
-        return TernError::NO_ERROR;
+        return std::move(*file);
     }
 
-    TernError _initiateTransientFileModification(
-        TernTime time, bool allowPastDeadline, rocksdb::WriteBatch& batch, InodeId id, std::string& tfValue, ExternalValue<TransientFileBody>& tf
-    ) {
-        ExternalValue<TransientFileBody> tmpTf;
-        TernError err = _getTransientFile({}, time, allowPastDeadline, id, tfValue, tmpTf);
-        if (err != TernError::NO_ERROR) {
-            return err;
+    Expected<OwnedValue<TransientFileBody>, TernError> _initiateTransientFileModification(TernTime time, bool allowPastDeadline, rocksdb::WriteBatch& batch, InodeId id) {
+        auto tf = _getTransientFile<OwnedValue>({}, time, allowPastDeadline, id);
+        if (!tf) {
+            return tf;
         }
 
         // Like with dirs, don't go backwards in time. This is possibly less needed than
         // with directories, but still seems good hygiene.
-        if (tmpTf().mtime() >= time) {
-            RAISE_ALERT_APP_TYPE(_env, XmonAppType::DAYTIME, "trying to modify transient file %s going backwards in time, file mtime is %s, log entry time is %s", id, tmpTf().mtime(), time);
-            return TernError::MTIME_IS_TOO_RECENT;
+        if (tf->mtime() >= time) {
+            RAISE_ALERT_APP_TYPE(_env, XmonAppType::DAYTIME, "trying to modify transient file %s going backwards in time, file mtime is %s, log entry time is %s", id, tf->mtime(), time);
+            return Unexpected(TernError::MTIME_IS_TOO_RECENT);
         }
 
-        tmpTf().setMtime(time);
+        tf->setMtime(time);
         // For operations that do not care about deadlines (such as removing spans),
         // do not bump the deadline since the whole point is to clean those files up.
         if (!allowPastDeadline) {
-            tmpTf().setDeadline(time + _transientDeadlineInterval);
+            tf->setDeadline(time + _transientDeadlineInterval);
         }
         {
             auto k = InodeIdKey::Static(id);
-            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), tmpTf.toSlice()));
+            ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), tf->toSlice()));
         }
 
-        tf = tmpTf;
-        return TernError::NO_ERROR;
+        return tf;
     }
 
     std::shared_ptr<const rocksdb::Snapshot> _getCurrentReadSnapshot() {

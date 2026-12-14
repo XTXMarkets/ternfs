@@ -235,11 +235,9 @@ struct StateMachineEnv {
     {}
 
     InodeId nextDirectoryId(rocksdb::Transaction& dbTxn) {
-        std::string v;
-        ROCKS_DB_CHECKED(dbTxn.Get({}, defaultCf, cdcMetadataKey(&NEXT_DIRECTORY_ID_KEY), &v));
-        ExternalValue<InodeIdValue> nextId(v);
-        InodeId id = nextId().id();
-        nextId().setId(InodeId::FromU64(id.u64 + 1));
+        auto nextId = DbGetExisting<InodeIdValue>(&dbTxn, {}, defaultCf, cdcMetadataKey(&NEXT_DIRECTORY_ID_KEY));
+        InodeId id = nextId.id();
+        nextId.setId(InodeId::FromU64(id.u64 + 1));
         ROCKS_DB_CHECKED(dbTxn.Put(defaultCf, cdcMetadataKey(&NEXT_DIRECTORY_ID_KEY), nextId.toSlice()));
         return id;
     }
@@ -1027,13 +1025,11 @@ struct RenameDirectoryStateMachine {
                 cursor = req.newOwnerId;
             } else {
                 auto k = InodeIdKey::Static(cursor);
-                std::string v;
-                auto status = env.dbTxn.Get({}, env.parentCf, k.toSlice(), &v);
-                if (status == rocksdb::Status::NotFound()) {
+                auto parent = DbGet<InodeIdValue>(&env.dbTxn, {}, env.parentCf, k.toSlice());
+                if (!parent) {
                     return TernError::DIRECTORY_NOT_FOUND;
                 }
-                ROCKS_DB_CHECKED(status);
-                cursor = ExternalValue<InodeIdValue>(v)().id();
+                cursor = parent->id();
             }
             if (cursor == ROOT_DIR_INODE_ID) {
                 break;
@@ -1457,10 +1453,7 @@ struct CDCDBImpl {
 
     #define TXN_ID_SETTER_GETTER(key, getterName, setterName) \
         uint64_t getterName(rocksdb::Transaction& dbTxn) { \
-            std::string v; \
-            ROCKS_DB_CHECKED(dbTxn.Get({}, _defaultCf, cdcMetadataKey(&key), &v)); \
-            ExternalValue<U64Value> txnIdV(v); \
-            return txnIdV().u64(); \
+            return DbGetExisting<U64Value>(&dbTxn, {}, _defaultCf, cdcMetadataKey(&key)).u64(); \
         } \
         void setterName(rocksdb::Transaction& dbTxn, uint64_t x) { \
             auto v = U64Value::Static(x); \
@@ -1474,15 +1467,11 @@ struct CDCDBImpl {
 
     // returns -1 if the version key was not set
     int64_t _version(rocksdb::Transaction& dbTxn) {
-        std::string value;
-        auto status = dbTxn.Get({}, _defaultCf, cdcMetadataKey(&VERSION_KEY), &value);
-        if (status.IsNotFound()) {
+        auto vV = DbGet<U64Value>(&dbTxn, {}, _defaultCf, cdcMetadataKey(&VERSION_KEY));
+        if (!vV) {
             return -1;
-        } else {
-            ROCKS_DB_CHECKED(status);
-            ExternalValue<U64Value> vV(value);
-            return vV().u64();
         }
+        return vV->u64();
     }
 
     void _setVersion(rocksdb::Transaction& dbTxn, uint64_t version) {
@@ -1654,17 +1643,13 @@ struct CDCDBImpl {
     // ----------------------------------------------------------------
 
     uint64_t _lastAppliedLogEntryDB() {
-        std::string value;
-        ROCKS_DB_CHECKED(_dbDontUseDirectly->Get({}, cdcMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY), &value));
-        ExternalValue<U64Value> v(value);
-        return v().u64();
+        auto v = DbGetExisting<U64Value>(_dbDontUseDirectly, {}, _defaultCf, cdcMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY));
+        return v.u64();
     }
 
     uint64_t _lastAppliedLogEntry(rocksdb::Transaction& dbTxn) {
-        std::string value;
-        ROCKS_DB_CHECKED(dbTxn.Get({}, cdcMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY), &value));
-        ExternalValue<U64Value> v(value);
-        return v().u64();
+        auto v = DbGetExisting<U64Value>(&dbTxn, {}, _defaultCf, cdcMetadataKey(&LAST_APPLIED_LOG_ENTRY_KEY));
+        return v.u64();
     }
 
     void _advanceLastAppliedLogEntry(rocksdb::Transaction& dbTxn, uint64_t index) {
@@ -1773,10 +1758,8 @@ struct CDCDBImpl {
             StaticValue<DirsToTxnsKey> k;
             k().setDirId(dirId);
             k().setSentinel();
-            std::string v;
-            ROCKS_DB_CHECKED(dbTxn.Get({}, _dirsToTxnsCf, k.toSlice(), &v));
-            ExternalValue<CDCTxnIdValue> otherTxnId(v);
-            if (otherTxnId().id() != txnId) {
+            auto otherTxnId = DbGetExisting<CDCTxnIdValue>(&dbTxn, {}, _dirsToTxnsCf, k.toSlice());
+            if (otherTxnId.id() != txnId) {
                 return false;
             }
         }

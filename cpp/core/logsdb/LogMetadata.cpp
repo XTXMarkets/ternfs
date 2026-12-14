@@ -16,15 +16,6 @@
 #include "../LogsDBData.hpp"
 #include "../RocksDBUtils.hpp"
 
-static bool tryGet(rocksdb::DB* db, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key, std::string& value) {
-    auto status = db->Get({}, cf, key, &value);
-    if (status.IsNotFound()) {
-        return false;
-    }
-    ROCKS_DB_CHECKED(status);
-    return true;
-};
-
 static void update_atomic_stat_ema(std::atomic<double>& stat, double newValue) {
     stat.store((stat.load(std::memory_order_relaxed)* 0.95 + newValue * 0.05), std::memory_order_relaxed);
 }
@@ -47,9 +38,8 @@ bool LogMetadata::isInitialStart() {
 
 bool LogMetadata::init(bool initialStart) {
     bool initSuccess = true;
-    std::string value;
-    if (tryGet(_sharedDb.db(), _cf, logsDBMetadataKey(LEADER_TOKEN_KEY), value)) {
-        _leaderToken.u64 = ExternalValue<U64Value>::FromSlice(value)().u64();
+    if (auto value = DbGet<U64Value>(_sharedDb.db(), {}, _cf, logsDBMetadataKey(LEADER_TOKEN_KEY))) {
+        _leaderToken.u64 = value->u64();
         LOG_INFO(_env, "Loaded leader token %s", _leaderToken);
     } else if (initialStart) {
         _leaderToken = LeaderToken(0,0);
@@ -60,8 +50,8 @@ bool LogMetadata::init(bool initialStart) {
         LOG_ERROR(_env, "Leader token not found! Possible DB corruption!");
     }
 
-    if (tryGet(_sharedDb.db(), _cf, logsDBMetadataKey(LAST_RELEASED_IDX_KEY), value)) {
-        _lastReleased = ExternalValue<U64Value>::FromSlice(value)().u64();
+    if (auto value = DbGet<U64Value>(_sharedDb.db(), {}, _cf, logsDBMetadataKey(LAST_RELEASED_IDX_KEY))) {
+        _lastReleased = value->u64();
         LOG_INFO(_env, "Loaded last released %s", _lastReleased);
     } else if (initialStart) {
         LOG_INFO(_env, "Last released not found. Using %s", 0);
@@ -71,8 +61,8 @@ bool LogMetadata::init(bool initialStart) {
         LOG_ERROR(_env, "Last released not found! Possible DB corruption!");
     }
 
-    if (tryGet(_sharedDb.db(),_cf, logsDBMetadataKey(LAST_RELEASED_TIME_KEY), value)) {
-        _lastReleasedTime = ExternalValue<U64Value>::FromSlice(value)().u64();
+    if (auto value = DbGet<U64Value>(_sharedDb.db(), {}, _cf, logsDBMetadataKey(LAST_RELEASED_TIME_KEY))) {
+        _lastReleasedTime = value->u64();
         LOG_INFO(_env, "Loaded last released time %s", _lastReleasedTime);
     } else {
         initSuccess = false;
