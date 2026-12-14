@@ -75,7 +75,7 @@ int ternfs_shard_file_spans(
     void* cb_data);
 int ternfs_shard_add_inline_span(struct ternfs_fs_info* info, u64 file, u64 cookie, u64 offset, u32 size, const char* data, u8 len);
 int ternfs_shard_set_time(struct ternfs_fs_info* info, u64 file, u64 mtime, u64 atime);
-// Shoots a set_time request, does not wait/retry etc.
+int ternfs_shard_extend_deadline(struct ternfs_fs_info* info, u64 file, u64 cookie, u64 interval, u64* deadline);
 int ternfs_shard_set_atime_nowait(struct ternfs_fs_info* info, u64 file, u64 atime);
 
 // just to have some static size

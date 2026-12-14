@@ -16,6 +16,7 @@
 #include "err.h"
 #include "file.h"
 #include "wq.h"
+#include "transient.h"
 #include "getattr_completion.h"
 #include "policy_update.h"
 
@@ -412,6 +413,8 @@ static struct ternfs_inode* ternfs_create_internal(struct inode* parent, int ity
     sema_init(&enode->file.flushing_span_sema, 1); // 1 = free to flush
     enode->file.owner = owner;
     enode->file.mm = mm;
+
+    ternfs_transient_init_heartbeat(enode);
 
     return enode;
 

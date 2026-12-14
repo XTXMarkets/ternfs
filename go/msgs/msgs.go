@@ -1372,9 +1372,7 @@ type ScrapTransientFileReq struct {
 
 type ScrapTransientFileResp struct{}
 
-// Extend the transient file's deadline to Interval from now, and put it in
-// short deadline mode: every later span write also extends it to Interval from
-// the write. Interval is limited to the shard's transient deadline interval.
+// ExtendDeadlineReq renews a transient file's deadline.
 type ExtendDeadlineReq struct {
 	Id       InodeId
 	Cookie   Cookie
