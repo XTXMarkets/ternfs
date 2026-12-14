@@ -11,13 +11,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"github.com/XTXMarkets/ternfs/go/core/bincode"
-	"github.com/XTXMarkets/ternfs/go/core/parity"
 	"io"
 	"path"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/XTXMarkets/ternfs/go/core/bincode"
+	"github.com/XTXMarkets/ternfs/go/core/parity"
 )
 
 //go:generate go run ../bincodegen
@@ -1371,6 +1372,19 @@ type ScrapTransientFileReq struct {
 
 type ScrapTransientFileResp struct{}
 
+// Extend the transient file's deadline to Interval from now, and put it in
+// short deadline mode: every later span write also extends it to Interval from
+// the write. Interval is limited to the shard's transient deadline interval.
+type ExtendDeadlineReq struct {
+	Id       InodeId
+	Cookie   Cookie
+	Interval uint64 // nanoseconds
+}
+
+type ExtendDeadlineResp struct {
+	DeadlineTime TernTime
+}
+
 type SetDirectoryInfoReq struct {
 	Id   InodeId
 	Info DirectoryInfo
@@ -2100,6 +2114,11 @@ type MoveSpanEntry struct {
 	Cookie2     Cookie
 	// The destination's deadline is moved to this, if it is earlier
 	DestinationDeadlineTime TernTime
+}
+
+type ExtendDeadlineEntry struct {
+	Id       InodeId
+	Interval uint64 // nanoseconds
 }
 
 type SetTimeEntry struct {

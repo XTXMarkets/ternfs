@@ -224,6 +224,23 @@ TEST_CASE("ShardDB data") {
         CHECK(transientFileBody().fileSize() == readTransientFileBody().fileSize());
         CHECK(transientFileBody().deadline() == readTransientFileBody().deadline());
         CHECK(transientFileBody().note() == readTransientFileBody().note());
+        CHECK(readTransientFileBody().deadlineInterval() == Duration(0));
+
+        SUBCASE("with a deadline interval") {
+            transientFileBody().setVersion(1);
+            transientFileBody().setDeadlineInterval(10_mins);
+            CHECK(transientFileBody().size() == transientFileValue.size() + TransientFileBody::DEADLINE_INTERVAL_SIZE);
+            ROCKS_DB_CHECKED(
+                db.db->Put({}, transientFileId.toSlice(), transientFileBody.toSlice())
+            );
+            ROCKS_DB_CHECKED(
+                db.db->Get({}, transientFileId.toSlice(), &transientFileValue)
+            );
+            ExternalValue<TransientFileBody> readV1(transientFileValue);
+            CHECK(readV1().deadlineInterval() == 10_mins);
+            CHECK(readV1().deadline() == transientFileBody().deadline());
+            CHECK(readV1().note() == transientFileBody().note());
+        }
     }
 
     SUBCASE("File") {
@@ -1471,6 +1488,133 @@ TEST_CASE("move span entries and the destination's deadline") {
     SUBCASE("but never later") {
         NO_TERN_ERROR(f.applyEntry(withDeadline(before + 1_hours)));
         CHECK(f.deadline(holder.id) == before);
+    }
+}
+
+TEST_CASE("extend deadline entries") {
+    ReplaceBlocksTest f;
+    auto& construct = f.req->setConstructFile();
+    construct.type = (uint8_t)InodeType::FILE;
+    construct.note = BincodeBytes("a note");
+    f.apply();
+    ReplaceBlocksTest::File file{f.resp->getConstructFile().id, f.resp->getConstructFile().cookie, {}};
+    auto stat = [&]() {
+        f.req->setStatTransientFile().id = file.id;
+        f.db->read(*f.req, *f.resp);
+        REQUIRE(f.resp->kind() == ShardMessageKind::STAT_TRANSIENT_FILE);
+        return f.resp->getStatTransientFile();
+    };
+    auto constructed = stat().mtime;
+    TernTime entryTime;
+    auto extendDeadline = [&](Duration interval) {
+        _setCurrentTime(ternNow() + 1_ms);
+        ShardLogEntry entry;
+        entry.time = entryTime = ternNow();
+        auto& set = entry.body.setExtendDeadline();
+        set.id = file.id;
+        set.interval = interval.ns;
+        return f.applyEntry(entry);
+    };
+
+    SUBCASE("the deadline moves both ways, and mtime and the note stay") {
+        NO_TERN_ERROR(extendDeadline(DEFAULT_DEADLINE_INTERVAL + 1_hours));
+        CHECK(f.resp->getExtendDeadline().deadlineTime == entryTime + DEFAULT_DEADLINE_INTERVAL + 1_hours);
+        CHECK(f.deadline(file.id) == entryTime + DEFAULT_DEADLINE_INTERVAL + 1_hours);
+        NO_TERN_ERROR(extendDeadline(1_mins));
+        CHECK(f.deadline(file.id) == entryTime + 1_mins);
+        CHECK(stat().mtime == constructed);
+        CHECK(stat().note == BincodeBytes("a note"));
+    }
+    SUBCASE("a file past its deadline stays expired") {
+        NO_TERN_ERROR(extendDeadline(1_mins));
+        auto deadline = entryTime + 1_mins;
+        _setCurrentTime(deadline);
+        CHECK(extendDeadline(1_hours) == TernError::FILE_NOT_FOUND);
+        CHECK(f.deadline(file.id) == deadline);
+    }
+    SUBCASE("a linked file has no deadline") {
+        auto& link = f.req->setLinkFile();
+        link.fileId = file.id;
+        link.cookie = file.cookie;
+        link.ownerId = ROOT_DIR_INODE_ID;
+        link.name = BincodeBytes("linked");
+        f.apply();
+        CHECK(extendDeadline(1_hours) == TernError::FILE_NOT_FOUND);
+    }
+}
+
+TEST_CASE("extend deadline") {
+    ReplaceBlocksTest f;
+    auto extendDeadline = [&](const ReplaceBlocksTest::File& file, Duration interval) {
+        auto& set = f.req->setExtendDeadline();
+        set.id = file.id;
+        set.cookie = file.cookie;
+        set.interval = interval.ns;
+        return f.run();
+    };
+
+    SUBCASE("the deadline is the interval from now, up to the shard's interval") {
+        auto file = f.construct();
+        NO_TERN_ERROR(extendDeadline(file, 1_mins));
+        CHECK(f.resp->getExtendDeadline().deadlineTime == f.entry->time + 1_mins);
+        CHECK(f.deadline(file.id) == f.entry->time + 1_mins);
+        NO_TERN_ERROR(extendDeadline(file, DEFAULT_DEADLINE_INTERVAL + 1_hours));
+        CHECK(f.resp->getExtendDeadline().deadlineTime == f.entry->time + DEFAULT_DEADLINE_INTERVAL);
+        CHECK(f.deadline(file.id) == f.entry->time + DEFAULT_DEADLINE_INTERVAL);
+    }
+    SUBCASE("the cookie must match") {
+        auto file = f.construct();
+        file.cookie.data[0] ^= 1;
+        CHECK(extendDeadline(file, 1_mins) == TernError::BAD_COOKIE);
+    }
+    SUBCASE("the interval can't be 0") {
+        auto file = f.construct();
+        CHECK(extendDeadline(file, 0) == TernError::MALFORMED_REQUEST);
+    }
+    SUBCASE("span writes extend the deadline by the writer's interval") {
+        auto file = f.construct();
+        NO_TERN_ERROR(extendDeadline(file, 1_mins));
+        f.addSpan(file, 0, Parity(1, 2), {4, 5, 6, 7}, false);
+        CHECK(f.deadline(file.id) == f.entry->time + 1_mins);
+        SUBCASE("also after a restart") {
+            f.db.restart();
+            auto blocks = f.spanBlocks(file.id);
+            auto& certify = f.req->setAddSpanCertify();
+            certify.fileId = file.id;
+            certify.cookie = file.cookie;
+            certify.byteOffset = 0;
+            for (const auto& [offset, blockId, bs] : blocks) {
+                certify.proofs.els.push_back(f.proof('W', bs, blockId));
+            }
+            f.apply();
+            CHECK(f.deadline(file.id) == f.entry->time + 1_mins);
+        }
+    }
+    SUBCASE("span writes to other files use the deadline interval") {
+        auto file = f.construct();
+        f.addSpan(file, 0, Parity(1, 2), {4, 5, 6, 7});
+        CHECK(f.deadline(file.id) == f.entry->time + DEFAULT_DEADLINE_INTERVAL);
+    }
+    SUBCASE("GC can remove the file once the deadline passes") {
+        auto file = f.construct();
+        NO_TERN_ERROR(extendDeadline(file, 1_mins));
+        f.req->setRemoveInode().id = file.id;
+        CHECK(f.run() == TernError::DEADLINE_NOT_PASSED);
+        _setCurrentTime(ternNow() + 1_mins);
+        f.req->setRemoveInode().id = file.id;
+        f.apply();
+        CHECK(extendDeadline(file, 1_mins) == TernError::FILE_NOT_FOUND);
+    }
+    SUBCASE("the migrator can replace a dirty last span once the deadline passes") {
+        auto file = f.makeFile(1, false, false);
+        NO_TERN_ERROR(extendDeadline(file, 1_mins));
+        f.decommission(1);
+        auto block = f.addScratch(4);
+        CHECK(f.replace({f.item(file, 0, 1, block)}) == TernError::SPAN_NOT_FOUND);
+        _setCurrentTime(ternNow() + 1_mins);
+        NO_TERN_ERROR(f.replace({f.item(file, 0, 1, block)}));
+        CHECK_FALSE(contains(f.filesIn(1), file.id));
+        CHECK(contains(f.filesIn(4), file.id));
     }
 }
 
