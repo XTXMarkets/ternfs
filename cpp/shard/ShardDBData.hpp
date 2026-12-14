@@ -62,14 +62,32 @@ struct TransientFileBody {
         LE, SpanState, lastSpanState, setLastSpanState,
         EMIT_OFFSET, STATIC_SIZE,
         BYTES, note, setNoteDangerous, // dangerous because we might not have enough space
-        EMIT_SIZE, size,
+        EMIT_SIZE, noteEnd,
         END
     )
+
+    static constexpr size_t DEADLINE_INTERVAL_SIZE = sizeof(int64_t);
+
+    size_t size() const {
+        return noteEnd() + (version() >= 1 ? DEADLINE_INTERVAL_SIZE : 0);
+    }
+
+    Duration deadlineInterval() const {
+        if (version() == 0) { return Duration(0); }
+        int64_t ns;
+        memcpy(&ns, _data + noteEnd(), sizeof(ns));
+        return Duration(ns);
+    }
+
+    void setDeadlineInterval(Duration interval) {
+        ALWAYS_ASSERT(version() >= 1);
+        memcpy(_data + noteEnd(), &interval.ns, sizeof(interval.ns));
+    }
 
     static constexpr size_t MIN_SIZE =
         STATIC_SIZE +
         sizeof(uint8_t); // noteLength
-    static constexpr size_t MAX_SIZE = MIN_SIZE + 255; // max note size
+    static constexpr size_t MAX_SIZE = MIN_SIZE + 255 + DEADLINE_INTERVAL_SIZE; // max note size, deadline interval
 
     void checkSize(size_t sz) {
         ALWAYS_ASSERT(sz >= MIN_SIZE);
