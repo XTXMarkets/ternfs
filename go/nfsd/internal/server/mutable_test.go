@@ -283,7 +283,7 @@ func TestStagingCheckpointRetry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantAttrs := (&Server{}).encodeAttrs(mutableAttrMask, id, 0, stage.Stat())
+			wantAttrs := (&Server{}).encodeAttrs(mutableAttrMask, id, stage.Stat())
 			sf := stage.(*staging.LocalFile)
 			metaPath := sf.MetaPath()
 			sf.SetMetaPath(filepath.Join(dir, "missing", "file.meta"))
@@ -307,7 +307,7 @@ func TestStagingCheckpointRetry(t *testing.T) {
 			if string(buf) != want {
 				t.Fatalf("recovered %q, want %q", buf, want)
 			}
-			if !bytes.Equal((&Server{}).encodeAttrs(mutableAttrMask, id, 0, rs.Stat()), wantAttrs) {
+			if !bytes.Equal((&Server{}).encodeAttrs(mutableAttrMask, id, rs.Stat()), wantAttrs) {
 				t.Fatal("checkpoint did not preserve writer attributes")
 			}
 		})

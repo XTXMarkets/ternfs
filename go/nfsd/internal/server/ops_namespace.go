@@ -113,7 +113,7 @@ func (s *Server) opCreate(args nfs4.CREATE4args, st *compoundState, w *nfs4.COMP
 func writeCreateOK(w *nfs4.COMPOUND4resWriter, st *compoundState, newID vfs.InodeID) uint32 {
 	// A directory that accepts a CREATE is inside an export, and so is
 	// what it creates.
-	st.setCurrentFH(newID, st.currentExport)
+	st.setCurrentFH(newID)
 
 	ew := w.AppendResarray_Create()
 	okW := ew.SetValue_Nfs4Ok()
@@ -139,7 +139,7 @@ func (s *Server) opGetfh(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
 	ew := w.AppendResarray_Getfh()
 	okW := ew.SetValue_Nfs4Ok()
 	fhW := okW.StartObject()
-	buf := fhW.SetData(s.appendFilehandle(nil, st.currentID, st.currentExport)).Finish()
+	buf := fhW.SetData(s.appendFilehandle(nil, st.currentID)).Finish()
 	okW.Resume(buf)
 	buf = okW.Finish()
 	ew.Resume(buf)
@@ -168,7 +168,7 @@ func (s *Server) opLookup(args nfs4.LOOKUP4args, st *compoundState, w *nfs4.COMP
 		return finishStatusResponse(&r, status)
 	}
 	s.names.remember(id, st.currentID, name)
-	st.setCurrentFH(id, s.exportVia(st.currentExport, id))
+	st.setCurrentFH(id)
 	r := w.AppendResarray_Lookup()
 	return finishStatusResponse(&r, nfs4.NFS4_OK)
 }
@@ -192,25 +192,25 @@ func (s *Server) opLookupp(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32
 		status := s.handleErrToNFS(err)
 		return finishStatusResponse(&r, status)
 	}
-	st.setCurrentFH(id, s.exportVia(st.currentExport, id))
+	st.setCurrentFH(id)
 	r := w.AppendResarray_Lookupp()
 	return finishStatusResponse(&r, nfs4.NFS4_OK)
 }
 
 func (s *Server) opPutfh(args nfs4.PUTFH4args, st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
-	id, export, status := s.resolveFilehandle(args.Object().Data())
+	id, status := s.resolveFilehandle(args.Object().Data())
 	if status != nfs4.NFS4_OK {
 		r := w.AppendResarray_Putfh()
 		return finishStatusResponse(&r, status)
 	}
-	st.setCurrentFH(id, export)
+	st.setCurrentFH(id)
 	r := w.AppendResarray_Putfh()
 	return finishStatusResponse(&r, nfs4.NFS4_OK)
 }
 
 func (s *Server) opPutrootfh(st *compoundState, w *nfs4.COMPOUND4resWriter, isPub bool) uint32 {
 	root := s.fs.RootID()
-	st.setCurrentFH(root, s.exportVia(0, root))
+	st.setCurrentFH(root)
 	if isPub {
 		r := w.AppendResarray_Putpubfh()
 		return finishStatusResponse(&r, nfs4.NFS4_OK)
@@ -309,13 +309,6 @@ func (s *Server) opRename(args nfs4.RENAME4args, st *compoundState, w *nfs4.COMP
 	if status := requireDirectory(st.currentID); status != nfs4.NFS4_OK {
 		ew := w.AppendResarray_Rename()
 		return finishDefaultResponse(w, ew.Finish(), status)
-	}
-	// A signed filehandle names its export, so a file renamed into another
-	// export would get a second handle. Clients copy across exports
-	// instead, as across Linux NFS exports.
-	if st.savedExport != 0 && st.currentExport != 0 && st.savedExport != st.currentExport {
-		ew := w.AppendResarray_Rename()
-		return finishDefaultResponse(w, ew.Finish(), nfs4.NFS4ERR_XDEV)
 	}
 
 	oldName, status := toTernFSName(args.Oldname().Data())
@@ -421,7 +414,6 @@ func (s *Server) opSavefh(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 
 		return finishStatusResponse(&r, nfs4.NFS4ERR_NOFILEHANDLE)
 	}
 	st.savedID = st.currentID
-	st.savedExport = st.currentExport
 	st.savedIDSet = true
 	st.savedStateID, st.savedGeneration, st.savedStateIDSet =
 		st.currentStateID, st.currentGeneration, st.currentStateIDSet
@@ -434,7 +426,7 @@ func (s *Server) opRestorefh(st *compoundState, w *nfs4.COMPOUND4resWriter) uint
 		r := w.AppendResarray_Restorefh()
 		return finishStatusResponse(&r, nfs4.NFS4ERR_RESTOREFH)
 	}
-	st.setCurrentFH(st.savedID, st.savedExport)
+	st.setCurrentFH(st.savedID)
 	st.currentStateID, st.currentGeneration, st.currentStateIDSet =
 		st.savedStateID, st.savedGeneration, st.savedStateIDSet
 	r := w.AppendResarray_Restorefh()

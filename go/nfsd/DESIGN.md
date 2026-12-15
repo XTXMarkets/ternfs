@@ -77,7 +77,7 @@ it its staged writers, and a client without a record is new.
 
 ## Filehandles and client views
 
-A filehandle is an eight-byte TernFS inode ID, signed with its export when
+A filehandle is an eight-byte TernFS inode ID, followed by a MAC when
 there is a [handle secret](internal/vfs/handle.go); "handle" below means
 the inode it names. The server reports `FH4_PERSISTENT`. A new-file OPEN
 returns the empty published placeholder's handle; an existing-file OPEN
@@ -531,11 +531,11 @@ see [snapshot consistency](inspect/README.md#snapshot-consistency).
   `[{"path": "/"}]` exports the whole filesystem.
 * The same wrapper makes and checks the
   [filehandles](internal/vfs/handle.go); what signing covers is in
-  [filehandle secrets](DEPLOYMENT.md#filehandle-secrets). A TernFS file does
-  not record its parent, so the server cannot work out a file's export
-  from its inode. Each COMPOUND instead carries the export of its current
-  filehandle: PUTFH takes it from the handle, and LOOKUP, LOOKUPP, OPEN,
-  CREATE and READDIR pass it on to what they reach.
+  [filehandle secrets](DEPLOYMENT.md#filehandle-secrets). A signed handle
+  shows that the server gave it out for an inode a client reached through
+  an export. It does not say which export: a TernFS file does not record
+  its parent, so the server could not check that later, and a handle that
+  named its export would change whenever the exports did.
 
 Beyond the usual namespace and data calls, the interface has what the
 copy-on-write design needs: constructing a transient file, linking it at a

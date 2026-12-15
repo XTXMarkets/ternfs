@@ -44,7 +44,7 @@ func TestExcludedDirectory(t *testing.T) {
 	xid := uint32(1)
 	clientID := setupClient(t, conn, &xid)
 
-	rootFH := fs.AppendHandle(nil, inner.RootID(), inner.RootID())
+	rootFH := fs.AppendHandle(nil, inner.RootID())
 	if got := collectReaddirNames(t, conn, &xid, rootFH); !slices.Equal(got, []string{"file", "public"}) && !slices.Equal(got, []string{"public", "file"}) {
 		t.Errorf("READDIR / = %q, want file and public", got)
 	}
@@ -94,7 +94,7 @@ func TestExcludedDirectory(t *testing.T) {
 
 	// A handle from before the directory was excluded is revoked.
 	res := sendCompound(t, conn, xid, func(w *nfs4.COMPOUND4argsWriter) {
-		putfhOp(w, fs.AppendHandle(nil, private, inner.RootID()))
+		putfhOp(w, fs.AppendHandle(nil, private))
 	})
 	xid++
 	if got := res.Status(); got != nfs4.NFS4ERR_STALE {
