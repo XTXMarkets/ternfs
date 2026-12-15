@@ -48,8 +48,6 @@ type ExportedTernVFS struct {
 	above map[InodeID]map[string]InodeID
 	// parents records the reverse of the directory edges in above.
 	parents map[InodeID]InodeID
-	// roots maps the root directory of each export to the export's path.
-	roots map[InodeID]string
 	// excluded maps each excluded directory to its path.
 	excluded map[InodeID]string
 	// excludedNames maps the parent of each excluded directory to the
@@ -135,14 +133,13 @@ func NewExportedTernVFS(fs TernVFS, exports []string, excludes []string, handleS
 		TernVFS:       fs,
 		above:         make(map[InodeID]map[string]InodeID),
 		parents:       make(map[InodeID]InodeID),
-		roots:         make(map[InodeID]string),
 		excluded:      make(map[InodeID]string),
 		excludedNames: make(map[InodeID]map[string]struct{}),
 		secret:        handleSecret,
 	}
 	for _, e := range exports {
 		// Disjoint exports put no directory above one inside another.
-		id, err := resolveDirectory(fs, "export", e, func(dirID InodeID, name string, id InodeID) {
+		_, err := resolveDirectory(fs, "export", e, func(dirID InodeID, name string, id InodeID) {
 			if x.above[dirID] == nil {
 				x.above[dirID] = make(map[string]InodeID)
 			}
@@ -152,7 +149,6 @@ func NewExportedTernVFS(fs TernVFS, exports []string, excludes []string, handleS
 		if err != nil {
 			return nil, err
 		}
-		x.roots[id] = e
 	}
 	for _, e := range excludes {
 		var parent InodeID

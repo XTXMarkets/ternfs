@@ -1530,7 +1530,7 @@ func writeOpenResponse(
 	state := response.state
 	// The file is the one the OPEN named, or is in the directory it named,
 	// which holds a file only inside an export.
-	st.setCurrentFH(state.FileID, st.currentExport)
+	st.setCurrentFH(state.FileID)
 	st.setCurrentStateID(state.ID, state.Generation)
 	okW := ew.SetValue_Nfs4Ok()
 

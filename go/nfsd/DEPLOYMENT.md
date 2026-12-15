@@ -269,23 +269,24 @@ keep clients out.
 4. Setting, changing or removing the secret invalidates every filehandle
    given out before, the mounts' roots included. Expect to remount every
    client. This has not been measured with a Linux client.
-5. Removing an export revokes only that export's filehandles.
+5. Changing the exports leaves every filehandle as it was. A client keeps
+   its handles when an export moves up or down the tree.
 6. Alert on PUTFH answered `NFS4ERR_BADHANDLE` in `eggsfs_nfsd_ops_count`.
    Outside a change of secret it means a client is making up handles.
-   `NFS4ERR_STALE` on PUTFH is a handle revoked by removing an export or
-   excluding a directory.
+   `NFS4ERR_STALE` on PUTFH is the handle of a directory that is now
+   excluded.
 
 A secret does not cover these:
 
-1. A filehandle stays valid after its file is moved out of the export, or
-   after a directory above it is excluded. From a directory moved out of
-   the interior of an export, the client can also walk up through its new
-   parents. At an export root or a directory above one, LOOKUPP follows
-   the export path recorded at startup.
-2. A client with direct network access to TernFS needs no filehandle.
-
-With a secret, a rename from one export into another fails with `EXDEV`,
-as between Linux NFS exports, and `mv` copies and deletes instead.
+1. A filehandle the server gave out stays valid until the secret changes.
+   It still works after its file is moved out of the exports, after its
+   export is removed, and after a directory above it is excluded. To
+   revoke filehandles, change the secret.
+2. From a directory moved out of the interior of an export, the client
+   can also walk up through its new parents. At an export root or a
+   directory above one, LOOKUPP follows the export path recorded at
+   startup.
+3. A client with direct network access to TernFS needs no filehandle.
 
 ### Excluded directories
 

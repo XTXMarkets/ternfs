@@ -6218,7 +6218,7 @@ func TestReaddirEntryXDRSize(t *testing.T) {
 				respMask: respMask,
 			}
 			if tc.statOK {
-				re.attrData = (&Server{}).encodeAttrs(respMask, id, 0, ni)
+				re.attrData = (&Server{}).encodeAttrs(respMask, id, ni)
 			}
 
 			predicted := readdirEntryXDRSize(&re)

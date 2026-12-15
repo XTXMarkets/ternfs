@@ -201,13 +201,13 @@ type fileOwner struct {
 // encodeAttrs encodes the requested attributes of inode id of export into
 // an XDR byte buffer. Attributes MUST be encoded in order of their bit
 // position.
-func (s *Server) encodeAttrs(mask attrMask, id vfs.InodeID, export vfs.InodeID, ni vfs.NodeInfo) []byte {
-	return s.appendAttrs(make([]byte, 0, 256), mask, id, export, ni)
+func (s *Server) encodeAttrs(mask attrMask, id vfs.InodeID, ni vfs.NodeInfo) []byte {
+	return s.appendAttrs(make([]byte, 0, 256), mask, id, ni)
 }
 
 // appendAttrs appends encodeAttrs's encoding to buf. For a given mask the
 // encoding has a fixed length, so a buffer of that capacity never grows.
-func (s *Server) appendAttrs(buf []byte, mask attrMask, id vfs.InodeID, export vfs.InodeID, ni vfs.NodeInfo) []byte {
+func (s *Server) appendAttrs(buf []byte, mask attrMask, id vfs.InodeID, ni vfs.NodeInfo) []byte {
 
 	// Word 0 attributes (bits 0-31).
 	if mask[0]&(1<<nfs4.FATTR4_SUPPORTED_ATTRS) != 0 {
@@ -272,7 +272,7 @@ func (s *Server) appendAttrs(buf []byte, mask attrMask, id vfs.InodeID, export v
 	if mask[0]&(1<<nfs4.FATTR4_FILEHANDLE) != 0 {
 		// opaque<NFS4_FHSIZE>: length + data
 		buf = binary.BigEndian.AppendUint32(buf, uint32(s.filehandleSize()))
-		buf = s.appendFilehandle(buf, id, export)
+		buf = s.appendFilehandle(buf, id)
 	}
 	if mask[0]&(1<<nfs4.FATTR4_FILEID) != 0 {
 		buf = binary.BigEndian.AppendUint64(buf, id.Fileid())

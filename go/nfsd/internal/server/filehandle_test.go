@@ -15,9 +15,8 @@ import (
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
-// Every operation that gives out a filehandle signs it for the export the
-// compound reached the inode through, and PUTFH refuses a handle the
-// server did not give out.
+// Every operation that gives out a filehandle signs it, and PUTFH refuses
+// a handle the server did not give out.
 func TestSignedFilehandles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "root")
 	for _, dir := range []string{"projects/alpha", "projects/beta", "hidden"} {
@@ -70,10 +69,10 @@ func TestSignedFilehandles(t *testing.T) {
 			}
 		}
 	}
-	// wantHandle checks that fh is the signed handle of id in export.
-	wantHandle := func(what string, fh []byte, id, export vfs.InodeID) {
+	// wantHandle checks that fh is the signed handle of id.
+	wantHandle := func(what string, fh []byte, id vfs.InodeID) {
 		t.Helper()
-		if want := fs.AppendHandle(nil, id, export); !bytes.Equal(fh, want) {
+		if want := fs.AppendHandle(nil, id); !bytes.Equal(fh, want) {
 			t.Errorf("handle of %s: %x, want %x", what, fh, want)
 		}
 	}
@@ -91,27 +90,27 @@ func TestSignedFilehandles(t *testing.T) {
 	projects, alpha, beta := inodeAt("projects"), inodeAt("projects", "alpha"), inodeAt("projects", "beta")
 	file := inodeAt("projects", "alpha", "file")
 
-	wantHandle("the root", handleAfter(nil, nil), inner.RootID(), 0)
+	wantHandle("the root", handleAfter(nil, nil), inner.RootID())
 	projectsFH := handleAfter(nil, lookup("projects"))
-	wantHandle("a directory above the exports", projectsFH, projects, 0)
+	wantHandle("a directory above the exports", projectsFH, projects)
 	alphaFH := handleAfter(nil, lookup("projects", "alpha"))
-	wantHandle("an export's root", alphaFH, alpha, alpha)
+	wantHandle("an export's root", alphaFH, alpha)
 	fileFH := handleAfter(nil, lookup("projects", "alpha", "file"))
-	wantHandle("a file looked up from the root", fileFH, file, alpha)
+	wantHandle("a file looked up from the root", fileFH, file)
 
-	wantHandle("a file looked up from a handle", handleAfter(alphaFH, lookup("file")), file, alpha)
-	wantHandle("an export's root looked up from above", handleAfter(projectsFH, lookup("beta")), beta, beta)
+	wantHandle("a file looked up from a handle", handleAfter(alphaFH, lookup("file")), file)
+	wantHandle("an export's root looked up from above", handleAfter(projectsFH, lookup("beta")), beta)
 	wantHandle("the parent of an export's root", handleAfter(alphaFH, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Lookupp()
-	}), projects, 0)
+	}), projects)
 	wantHandle("a restored handle", handleAfter(fileFH, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Savefh()
 		w.AppendArgarray_Putrootfh()
 		w.AppendArgarray_Restorefh()
-	}), file, alpha)
+	}), file)
 
 	madeFH := handleAfter(alphaFH, func(w *nfs4.COMPOUND4argsWriter) { mkdirOp(w, "made") })
-	wantHandle("a created directory", madeFH, inodeAt("projects", "alpha", "made"), alpha)
+	wantHandle("a created directory", madeFH, inodeAt("projects", "alpha", "made"))
 
 	openedFH := handleAfter(alphaFH, func(w *nfs4.COMPOUND4argsWriter) {
 		ow := w.AppendArgarray_Open()
@@ -122,7 +121,7 @@ func TestSignedFilehandles(t *testing.T) {
 		ow.Resume(ow.SetClaim_Null().SetData([]byte("file")).Finish())
 		w.Resume(ow.Finish())
 	})
-	wantHandle("an opened file", openedFH, file, alpha)
+	wantHandle("an opened file", openedFH, file)
 
 	// The FILEHANDLE attribute is the same handle, from GETATTR and from
 	// READDIR, in an export and above the exports.
@@ -134,13 +133,13 @@ func TestSignedFilehandles(t *testing.T) {
 		bits.AppendData(1 << nfs4.FATTR4_FILEHANDLE)
 		w.Resume(bits.Finish())
 	}
-	wantAttr := func(what string, attrVals []byte, id, export vfs.InodeID) {
+	wantAttr := func(what string, attrVals []byte, id vfs.InodeID) {
 		t.Helper()
 		if len(attrVals) < 4 || int(binary.BigEndian.Uint32(attrVals)) != len(attrVals)-4 {
 			t.Errorf("FILEHANDLE of %s: malformed attribute %x", what, attrVals)
 			return
 		}
-		wantHandle(what, attrVals[4:], id, export)
+		wantHandle(what, attrVals[4:], id)
 	}
 	res := sendCompound(t, conn, xid, func(w *nfs4.COMPOUND4argsWriter) {
 		putfhOp(w, fileFH)
@@ -151,7 +150,7 @@ func TestSignedFilehandles(t *testing.T) {
 	xid++
 	iter := expectOK(t, res)
 	nextOp(t, &iter) // PUTFH
-	wantAttr("a file by GETATTR", nextOp(t, &iter).Value().AsGETATTR4resEntry().Value().AsGETATTR4resok().ObjAttributes().AttrVals().Data(), file, alpha)
+	wantAttr("a file by GETATTR", nextOp(t, &iter).Value().AsGETATTR4resEntry().Value().AsGETATTR4resok().ObjAttributes().AttrVals().Data(), file)
 
 	listed := func(dirFH []byte) map[string][]byte {
 		t.Helper()
@@ -180,10 +179,10 @@ func TestSignedFilehandles(t *testing.T) {
 			entry = e.Nextentry()
 		}
 	}
-	wantAttr("a file by READDIR", listed(alphaFH)["file"], file, alpha)
+	wantAttr("a file by READDIR", listed(alphaFH)["file"], file)
 	above := listed(projectsFH)
-	wantAttr("an export's root by READDIR", above["alpha"], alpha, alpha)
-	wantAttr("another export's root by READDIR", above["beta"], beta, beta)
+	wantAttr("an export's root by READDIR", above["alpha"], alpha)
+	wantAttr("another export's root by READDIR", above["beta"], beta)
 
 	// A handle the server did not give out.
 	putfhStatus := func(fh []byte) uint32 {
@@ -201,7 +200,6 @@ func TestSignedFilehandles(t *testing.T) {
 	}{
 		{"a bare inode id", vfs.InodeIDToFH(file), nfs4.NFS4ERR_BADHANDLE},
 		{"a handle with another inode id", forged, nfs4.NFS4ERR_BADHANDLE},
-		{"a signed handle of a hidden directory", fs.AppendHandle(nil, inodeAt("hidden"), 0), nfs4.NFS4ERR_STALE},
 	} {
 		if status := putfhStatus(tc.fh); status != tc.status {
 			t.Errorf("PUTFH of %s: %s, want %s", tc.what, nfs4.Nfsstat4Name(status), nfs4.Nfsstat4Name(tc.status))

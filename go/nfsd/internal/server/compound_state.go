@@ -18,14 +18,9 @@ type compoundState struct {
 	currentIDSet bool
 	savedID      vfs.InodeID
 	savedIDSet   bool
-	// currentExport and savedExport are the exports of currentID and
-	// savedID (vfs.ExportedTernVFS.ExportVia), which their filehandles
-	// carry.
-	currentExport vfs.InodeID
-	savedExport   vfs.InodeID
-	principal     clientrecords.Principal
-	connection    *rpcConnection
-	replyBudget   uint32
+	principal    clientrecords.Principal
+	connection   *rpcConnection
+	replyBudget  uint32
 
 	// session and clientID come from the compound's SEQUENCE, as do the
 	// slot it claimed and its sequence number, for intents.
@@ -60,12 +55,10 @@ type compoundState struct {
 	savedStateIDSet   bool
 }
 
-// setCurrentFH changes the current filehandle to inode id of export.
-// Operations which do so without producing a stateid invalidate the
-// current stateid.
-func (st *compoundState) setCurrentFH(id vfs.InodeID, export vfs.InodeID) {
+// setCurrentFH changes the current filehandle to inode id. Operations
+// which do so without producing a stateid invalidate the current stateid.
+func (st *compoundState) setCurrentFH(id vfs.InodeID) {
 	st.currentID = id
-	st.currentExport = export
 	st.currentIDSet = true
 	st.currentStateIDSet = false
 }
