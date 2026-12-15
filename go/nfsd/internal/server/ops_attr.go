@@ -282,6 +282,12 @@ func (s *Server) opSetattr(args nfs4.SETATTR4args, st *compoundState, w *nfs4.CO
 		if sf == nil || isSpecialStateID(stateid) || !state.Writes() {
 			// The version the client sees, chosen under the file lock, which
 			// a CLOSE holds from reading the staging's times to removing it.
+			// When the handle is itself a linked staging inode, a CLOSE
+			// publishing it holds that staging's pathname lock and the file
+			// lock of another handle, so take the pathname lock first. It
+			// takes no lock for any other handle.
+			_, _, unlockTarget := s.lockStagingTarget(st.currentID)
+			defer unlockTarget()
 			unlock := s.opens.LockFile(st.currentID)
 			defer unlock()
 			view := s.clientView(st.clientID, st.currentID)

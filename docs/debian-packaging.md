@@ -54,6 +54,18 @@ dist/ternfs-release-r1842-g0123456789ab_0.1.0-1_amd64.deb
 dist/ternfs-release-r1842-g0123456789ab-dbgsym_0.1.0-1_amd64.ddeb
 ```
 
+To package only some of the release binaries, name them after the build
+variant, so that only those are built, and pass the same names to
+`--binaries`:
+
+```bash
+./build.sh alpine nfsd
+./packaging/build_release_deb.py --build-number 1842 --dbgsym --binaries nfsd
+```
+
+The release ID then ends in `-<binary>` for each of them, as in
+`ternfs-release-r1842-g0123456789ab-nfsd`.
+
 The package name identifies the build and source commit. The Debian version
 is `<project-version>-1`, and `release.json` records the full source revision.
 

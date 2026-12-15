@@ -16,9 +16,8 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path"
@@ -261,6 +260,9 @@ func main() {
 	c.SetCDCTimeouts(cdcTimeouts)
 	c.SetBlockTimeouts(blockTimeouts)
 	c.IncreaseNumRegistryHandlersTo(*numRegistryHandlers)
+	if err := c.SetMetadataSocketCount(l, 4); err != nil {
+		panic(err)
+	}
 	counters := client.NewClientCounters()
 	c.SetCounters(counters)
 	terminateChan := make(chan any)
@@ -445,6 +447,7 @@ func main() {
 				FailureDomain:         *migrateFailureDomain,
 				LocationId:            msgs.Location(*migrateLocation),
 				ReplaceDecommissioned: *migrateReplaceDecommissioned,
+				FirstScanDelay:        2 * time.Minute,
 			})
 			migrator.Run()
 		}()
@@ -677,7 +680,6 @@ func main() {
 		go func() {
 			metrics := log.MetricsBuilder{}
 			alert := l.NewNCAlert(10 * time.Second)
-			rand := wyhash.New(rand.Uint64())
 			for {
 				l.Info("sending files/transient files/dirs metrics")
 				now := time.Now()

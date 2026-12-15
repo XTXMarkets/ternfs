@@ -116,6 +116,8 @@ jobs:
         run: apt-get install -y build-essential
       - name: Run functional tests
         run: ./ci.py --functional --docker --build
+      - name: Run nfsd tests
+        run: ./ci.py --nfsd --docker
       - name: Build bpftools
         # As of now (2025-09-12) the AWS-packaged ubuntu 24.04 does not seem to have
         # the right bpftools packages, so build from source.
@@ -179,6 +181,7 @@ jobs:
             **/vm-out
             **/test-results/*.xml
             **/output-*.log
+            go/nfsd/test/ci-tmp/**/*.log
 
   stop-runner:
     name: Stop self-hosted EC2 runner

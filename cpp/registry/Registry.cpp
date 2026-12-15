@@ -426,7 +426,7 @@ void Registry::start(const RegistryOptions& options, LoopThreads& threads) {
     threads.emplace_back(LoopThread::Spawn(std::move(registryLoop)));
     if (!options.metricsOptions.origin.empty()) {
         threads.emplace_back(LoopThread::Spawn(std::make_unique<RegistryMetricsInserter>(
-            logger, xmon, options, *_state->registryDB, *_state->logsDB)));
+            logger, xmon, options, *_state->registryDB, *_state->logsDB, *_state->sharedDB)));
     }
 }
 

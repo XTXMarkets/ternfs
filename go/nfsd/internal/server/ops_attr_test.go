@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/testutil"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
@@ -192,5 +193,32 @@ func TestSetattrTimesAboveExport(t *testing.T) {
 	fh := lookupFH(t, conn, &xid, "projects")
 	if status := setMtimeStatus(t, conn, &xid, fh, [16]byte{}, 1_000_000); status != nfs4.NFS4ERR_ROFS {
 		t.Errorf("SETATTR mtime of /projects: %s, want NFS4ERR_ROFS", nfs4.Nfsstat4Name(status))
+	}
+}
+
+// A SETATTR of the mtime of the staging inode being published waits for the
+// CLOSE, so that the CLOSE cannot restore older times over it. The published
+// file has that mtime.
+func TestSetattrTimesOfPublishingHandleWaits(t *testing.T) {
+	f := newPublishFixture(t)
+	sid, fh, stagingID := f.writer(t, "doc", "saved")
+	conn, xid := f.sameClient(t)
+	release, closed := f.holdUpload(t, fh, sid, stagingID, applyLink)
+	handle := vfs.InodeIDToFH(stagingID)
+	set := make(chan uint32, 1)
+	go func() { set <- setMtimeStatus(t, conn, xid, handle, [16]byte{}, 1_000_000) }()
+	testutil.AssertBlocked(t, set, "SETATTR of the publishing handle")
+	release()
+	if got := testutil.AwaitValue(t, closed, "the CLOSE"); got != nfs4.NFS4_OK {
+		t.Fatalf("CLOSE %s", nfs4.Nfsstat4Name(got))
+	}
+	if got := testutil.AwaitValue(t, set, "the SETATTR"); got != nfs4.NFS4_OK {
+		t.Fatalf("SETATTR %s", nfs4.Nfsstat4Name(got))
+	}
+	if published := mustPublished(t, f.fs.TernVFS, "doc", "saved"); published != stagingID {
+		t.Fatalf("published %v, want the staging inode %v", published, stagingID)
+	}
+	if info, err := f.fs.TernVFS.Stat(stagingID); err != nil || info.Mtime.Unix() != 1_000_000 {
+		t.Fatalf("published mtime %v %v, want the SETATTR's", info.Mtime, err)
 	}
 }

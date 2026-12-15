@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,7 @@ type MigrateStats struct {
 	MigratedBlocks uint64
 	MigratedBytes  uint64
 	FilesToMigrate uint64
+	SkippedSpans   uint64
 }
 
 type MigrateState struct {
@@ -102,7 +104,7 @@ func writeBlock(
 
 	initiateSpanResp := msgs.AddSpanAtLocationInitiateResp{}
 	if err := c.ShardRequest(log, lockedScratchFile.Shard(), &initiateSpanReq, &initiateSpanResp); err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to initiate span %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to initiate span at %v for file %v: %v", lockedScratchFile.Size(), file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	dstBlock := &initiateSpanResp.Resp.Blocks[0]
@@ -110,7 +112,7 @@ func writeBlock(
 	writeProof, err = c.WriteBlock(log, nil, dstBlock, newContents, blockSize, block.Crc)
 	certifySpanResp := msgs.AddSpanCertifyResp{}
 	if err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to write block %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to write block %v at %v for file %v: %v", dstBlock.BlockId, lockedScratchFile.Size(), file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	err = c.ShardRequest(
@@ -127,7 +129,7 @@ func writeBlock(
 	offset := lockedScratchFile.Size()
 	lockedScratchFile.AddSize(uint64(blockSize))
 	if err != nil {
-		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to certify span %v", err))
+		lockedScratchFile.ClearOnUnlock(fmt.Sprintf("failed to certify span at %v for file %v: %v", offset, file, err))
 		return msgs.NULL_INODE_ID, 0, 0, 0, err
 	}
 	return lockedScratchFile.FileId(), dstBlock.BlockId, dstBlock.BlockServiceId, offset, nil
@@ -272,7 +274,7 @@ func printStatsLastReport(log *log.Logger, what string, c *client.Client, stats 
 	overallMBs := 1000.0 * overallMB / float64(timeSinceStart.Milliseconds())
 	recentMB := float64(stats.MigratedBytes-timeStats.lastReportBytes) / 1e6
 	recentMBs := 1000.0 * recentMB / float64(timeSinceLastReport.Milliseconds())
-	log.RaiseNC(progressReportAlert, "%s %0.2fMB in %v blocks in %v files, at %.2fMB/s (recent), %0.2fMB/s (overall)", what, overallMB, stats.MigratedBlocks, stats.MigratedFiles, recentMBs, overallMBs)
+	log.RaiseNC(progressReportAlert, "%s %0.2fMB in %v blocks in %v files, at %.2fMB/s (recent), %0.2fMB/s (overall), %v spans of transient files left for later", what, overallMB, stats.MigratedBlocks, stats.MigratedFiles, recentMBs, overallMBs, atomic.LoadUint64(&stats.SkippedSpans))
 	timeStats.lastReportAt = now
 	timeStats.lastReportBytes = stats.MigratedBytes
 }
@@ -512,10 +514,11 @@ func rebuildDecommissionedBlocks(
 		if err := c.ShardRequest(log, fileId.Shard(), &req, &resp); err != nil {
 			return err
 		}
-		for _, span := range resp.Spans {
+		for spanIx, span := range resp.Spans {
 			if span.Header.IsInline {
 				continue
 			}
+			checkDeadline := resp.NextOffset == 0 && spanIx == len(resp.Spans)-1
 			locations := span.Body.(*msgs.FetchedLocations).Locations
 			for locIx := range locations {
 				blocks := &locations[locIx]
@@ -535,6 +538,15 @@ func rebuildDecommissionedBlocks(
 					}
 					if !selected {
 						continue
+					}
+					if checkDeadline {
+						checkDeadline = false
+						if transientBeforeDeadline(log, c, fileId) {
+							log.Debug("not replacing blocks in the last span of transient file %v before its deadline", fileId)
+							atomic.AddUint64(&stats.SkippedSpans, 1)
+							// This is the final span of the final page.
+							return nil
+						}
 					}
 					if blacklist == nil {
 						for _, sibling := range blocks.Blocks {
@@ -577,6 +589,24 @@ func rebuildDecommissionedBlocks(
 		}
 		req.ByteOffset = resp.NextOffset
 	}
+}
+
+// Whether the file is transient and before its deadline. REPLACE_BLOCKS then
+// refuses its last span if the span is dirty, which fails the whole request
+// in apply. We can't see the span's state, so a clean last span of a file
+// still being written is left for a later scan too.
+func transientBeforeDeadline(log *log.Logger, c *client.Client, fileId msgs.InodeId) bool {
+	// A lookup by id, which doesn't find the linked files that are most of
+	// what we see.
+	if err := c.ShardRequest(log, fileId.Shard(), &msgs.StatTransientFileReq{Id: fileId}, &msgs.StatTransientFileResp{}); err != nil {
+		// linked, gone, or we can't tell: try the span as before
+		return false
+	}
+	visit := msgs.VisitTransientFilesResp{}
+	if err := c.ShardRequest(log, fileId.Shard(), &msgs.VisitTransientFilesReq{BeginId: fileId}, &visit); err != nil {
+		return false
+	}
+	return len(visit.Files) > 0 && visit.Files[0].Id == fileId && msgs.Now() <= visit.Files[0].DeadlineTime
 }
 
 // Locations only have to agree on the span's size and CRC. Block i of another
@@ -660,6 +690,15 @@ func (b *replaceBatch) add(log *log.Logger, c *client.Client, stats *MigrateStat
 	}
 }
 
+// file@offset of each item, for logging
+func replaceItemsString(items []msgs.ReplaceBlock) string {
+	s := make([]string, len(items))
+	for i, item := range items {
+		s[i] = fmt.Sprintf("%v@%v", item.FileId, item.ByteOffset)
+	}
+	return strings.Join(s, " ")
+}
+
 // The batch's blocks stay in a scratch file that has been or will be scrapped.
 func (b *replaceBatch) giveUp() {
 	for _, item := range b.items {
@@ -689,7 +728,7 @@ func (b *replaceBatch) flush(log *log.Logger, c *client.Client, stats *MigrateSt
 	}
 	req := msgs.ReplaceBlocksReq{ScratchId: b.scratchId, ScratchCookie: locked.Cookie(), Blocks: b.items}
 	if err := c.ShardRequest(log, locked.Shard(), &req, &msgs.ReplaceBlocksResp{}); err != nil {
-		log.Info("could not replace %v blocks in scratch file %v: %v", len(b.items), b.scratchId, err)
+		log.Info("could not replace %v blocks in scratch file %v: %v, items %s", len(b.items), b.scratchId, err, replaceItemsString(b.items))
 		locked.ClearOnUnlock(fmt.Sprintf("%v blocks were not replaced", len(b.items)))
 		b.giveUp()
 		return
@@ -832,8 +871,11 @@ type fileMigrationResult struct {
 const blockServiceRescanInterval = 1 * time.Hour
 
 type migratingBlockService struct {
+	scheduledAt          time.Time
 	inFlightFetchers     int
 	lastFetchCompletedAt time.Time
+	// files found so far by the scan in progress
+	filesFound uint64
 }
 
 type MigratorOptions struct {
@@ -846,10 +888,12 @@ type MigratorOptions struct {
 	// If set, only block services in this failure domain are migrated.
 	FailureDomain string
 	LocationId    msgs.Location
-	// Use REPLACE_BLOCKS for blocks in decommissioned block services. Only set
-	// this once every shard knows the request: older shards drop it, so every
-	// file would wait for a timeout.
+	// Use REPLACE_BLOCKS for blocks in decommissioned block services.
 	ReplaceDecommissioned bool
+	// The delay between scheduling a decomissioned block service and scanning it.
+	// Shards findout about decommissioned block services every 30 seconds, so
+	// this should be at least 1 minute.
+	FirstScanDelay time.Duration
 }
 
 type migrator struct {
@@ -871,6 +915,7 @@ type migrator struct {
 	failureDomainFilter       string
 	locationId                msgs.Location
 	replaceDecommissioned     bool
+	firstScanDelay            time.Duration
 }
 
 func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *migrator {
@@ -891,6 +936,7 @@ func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *mi
 		failureDomainFilter:       opts.FailureDomain,
 		locationId:                opts.LocationId,
 		replaceDecommissioned:     opts.ReplaceDecommissioned,
+		firstScanDelay:            opts.FirstScanDelay,
 	}
 	for i := range len(res.fileFetchers) {
 		res.fileFetchers[i] = make(chan msgs.BlockServiceId, 500)
@@ -903,8 +949,11 @@ func Migrator(log *log.Logger, client *client.Client, opts *MigratorOptions) *mi
 func (m *migrator) isScheduled(blockService *msgs.BlockService, blockSize uint32, block *msgs.FetchedBlock) (bool, error) {
 	m.blockServicesLock.RLock()
 	defer m.blockServicesLock.RUnlock()
-	_, ok := m.scheduledBlockServices[blockService.Id]
-	return ok, nil
+	state, ok := m.scheduledBlockServices[blockService.Id]
+	// A file found by the scan of another block service may also have
+	// blocks here, and the shards might not know yet that they can replace
+	// them.
+	return ok && time.Since(state.scheduledAt) >= m.firstScanDelay, nil
 }
 
 func (m *migrator) Run() {
@@ -976,10 +1025,13 @@ func (m *migrator) UpdateScheduled(blockServices []msgs.BlockServiceId) {
 		state, ok := m.scheduledBlockServices[bs]
 		if !ok {
 			m.log.Info("scheduling block service %v", bs)
-			state = &migratingBlockService{}
+			state = &migratingBlockService{scheduledAt: time.Now()}
 			m.scheduledBlockServices[bs] = state
 		}
 		if state.inFlightFetchers > 0 {
+			continue
+		}
+		if time.Since(state.scheduledAt) < m.firstScanDelay {
 			continue
 		}
 		if time.Since(state.lastFetchCompletedAt) < blockServiceRescanInterval {
@@ -1044,8 +1096,11 @@ func (m *migrator) runFileFetchers(wg *sync.WaitGroup) {
 				m.blockServicesLock.Lock()
 				if state, ok := m.scheduledBlockServices[blockServiceId]; ok {
 					state.inFlightFetchers--
+					state.filesFound += filesScheduled
 					if state.inFlightFetchers == 0 {
 						state.lastFetchCompletedAt = time.Now()
+						m.log.Info("finished scanning block service %v, found %v files for this migrator", blockServiceId, state.filesFound)
+						state.filesFound = 0
 					}
 				}
 				m.blockServicesLock.Unlock()

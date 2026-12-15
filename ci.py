@@ -6,6 +6,7 @@
 
 import os
 import argparse
+from pathlib import Path
 
 from common import *
 
@@ -15,6 +16,7 @@ parser.add_argument('--integration', action='store_true')
 parser.add_argument('--short', action='store_true')
 parser.add_argument('--kmod', action='store_true')
 parser.add_argument('--nfs', action='store_true', help='Run the NFS integration tests in the QEMU VM (reuses the kmod VM image)')
+parser.add_argument('--nfsd', action='store_true', help='Run the nfsd cluster and libnfs tests against the built binaries')
 parser.add_argument('--build', action='store_true')
 parser.add_argument('--docker', action='store_true', help='Build and run in docker image')
 parser.add_argument('--prepare-image', default=None, type=str, help='Build the kmod image given the provided base image')
@@ -90,6 +92,25 @@ if args.functional:
             run_cmd(['./cpp/tests.sh']),
             run_cmd(['go', 'test', './...'], cwd='go')
         ])
+
+if args.nfsd:
+    bold_print('nfsd tests')
+    # Failed runs keep their run directories here; CI uploads their logs.
+    tmp_dir = Path('go/nfsd/test/ci-tmp')
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    binaries = '/ternfs/build/ubuntu' if args.docker else str(Path('build/release').resolve())
+    suites = [
+        # Only the TestTern tests need the cluster. The package's untagged
+        # tests run in the functional tests, and some of them measure the
+        # whole process's heap, which the cluster client here disturbs.
+        ('go', ['go', 'test', '-count=1', '-timeout', '20m', '-tags', 'ternnfs', '-run', '^TestTern', './nfsd/internal/server', '-binaries-dir', binaries]),
+        ('go/nfsd/test', ['make', 'test-libnfs-cluster', 'GO_TEST_FLAGS=-short', f'TEST_ARGS=-binaries-dir {binaries}']),
+    ]
+    for cwd, cmd in suites:
+        if args.docker:
+            run_docker_unbuffered(['-w', f'/ternfs/{cwd}', '-e', f'TMPDIR=/ternfs/{tmp_dir}'], cmd)
+        else:
+            run_cmd_unbuffered(cmd, cwd=cwd, env=os.environ | {'TMPDIR': str(tmp_dir.resolve())})
 
 if args.integration:
     integration_args = (['--short'] if args.short else []) + (['--leader-only'] if args.leader_only else []) + (['--close-tracker-object', args.close_tracker_object] if args.close_tracker_object else []) + (['--filter', args.filter] if args.filter else [])

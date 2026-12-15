@@ -24,7 +24,7 @@ and unsupported features. The current contract and defects are described in
 | pynfs | NFSv4.1 protocol client; TernFS backend. | Selected protocol conformance cases. |
 | Functional scripts | Applications on an existing mount, or a QEMU kernel client. | File workflows and application-visible results. |
 | Samba | smbtorture through smbd on the QEMU kernel client; TernFS backend. | SMB2 behaviour over nfsd, compared with a tmpfs share. |
-| CI NFS integration | Linux client in the CI VM; TernFS backend. | Mounted filesystem, mutation and outage workloads, with the limitations below. |
+| CI NFS integration | Linux client in the CI VM; TernFS backend. | Mounted filesystem, mutation, outage and functional workloads, with the limitations below. |
 
 ## Unit and native-backend tests
 
@@ -52,8 +52,8 @@ build tag and starts a registry, block services, CDC and metadata shards.
 `make test-cluster` runs it in `./internal/server` and requires `ss` from
 iproute2 to check the fixed registry UDP port 55556.
 Do not run two copies against that port. The test harness builds backend
-binaries unless given its `-binaries-dir` argument. These tagged tests are
-not selected by the current CI workflow.
+binaries unless given its `-binaries-dir` argument. CI runs the `TestTern`
+tests; see [CI](#ci).
 
 Local-backend tests do not reproduce native UDP retransmission, snapshot
 collection or partially completed native file uploads. Tests named
@@ -107,7 +107,7 @@ make test-libnfs TEST_ARGS='-registry HOST:PORT' \
 ```
 
 `-short` skips timed cases. `LIBNFS_TIMEOUT` overrides the default
-15-minute test timeout. This suite is not currently selected by CI.
+15-minute test timeout. CI runs this suite with `-short`; see [CI](#ci).
 
 ## pynfs
 
@@ -253,6 +253,23 @@ directory 0755. Samba checks a user's access against those, so without
 make directories. The share's `valid users` is therefore the only access
 control, and the suite says nothing about permissions.
 
+## CI
+
+The [CI workflow](../../../.github/workflows/main.yml) runs three of these
+suites:
+
+- `./ci.py --nfsd --docker` runs the `TestTern` tests and libnfs with
+  `-short` in the build container, against the backend binaries the build
+  step made. It runs only the `TestTern` tests with the `ternnfs` tag. The
+  package's untagged tests already run in the plain `go test`, and some of
+  them measure the whole process's heap, which the cluster client in the same
+  process disturbs. Run directories go under `ci-tmp` here. Failed runs keep
+  theirs, and CI uploads their logs.
+- The [functional](functional) scripts run in the CI VM described below,
+  over its NFS mount, rather than through the QEMU kernel driver.
+
+pynfs, Samba and the QEMU kernel driver are not run by CI.
+
 ## Separate CI NFS integration
 
 From the repository root, with the Ubuntu Noble cloud image the
@@ -265,11 +282,14 @@ curl -fsSL -O https://cloud-images.ubuntu.com/noble/current/noble-server-cloudim
 ```
 
 [ci_nfs.sh](../../../ci_nfs.sh) deploys the cluster and nfsd into the VM.
-[terntests](../../terntests/terntests.go) mounts it and selects three NFS
+[terntests](../../terntests/terntests.go) mounts it and selects four NFS
 workloads: the mounted filesystem test, [mutations](../../terntests/nfsmutate.go),
-and [lease recovery](../../terntests/nfsoutage.go). The latter disconnects
-a TCP proxy for 100 seconds and checks new-file and replacement writes
-across the outage; it does not crash nfsd.
+[lease recovery](../../terntests/nfsoutage.go) and the
+[functional](functional) scripts. Lease recovery disconnects a TCP proxy for
+100 seconds and checks new-file and replacement writes across the outage; it
+does not crash nfsd. The functional scripts run as the VM's ordinary user,
+from the copy `vm_deploy.py` puts in the VM, which terntests finds through
+`-nfs-functional-dir`.
 
 This path mounts with `vers=4.1`. Its mutation workloads check the shared
 staging used by writers on one client. Cross-client writer isolation and
@@ -279,4 +299,4 @@ Each workload unmounts and stops its daemon before namespace cleanup,
 which deletes the whole filesystem. Run this only against
 the temporary test cluster. The
 [CI workflow](../../../.github/workflows/main.yml) selects this kernel-client
-path; it does not select the separate libnfs, pynfs or functional QEMU suites.
+path; see [CI](#ci) for the rest of what it runs.

@@ -62,6 +62,7 @@ type Server struct {
 	ReadOnly           bool // the read_only setting: every change is refused with NFS4ERR_ROFS
 	views              openstate.ViewStore
 	names              nameCache
+	publications       publications
 	stagingStore       staging.Store
 	// serverID is the staging directory's server-id: a moved staging
 	// directory is the same server and a wiped one a new server.
@@ -69,6 +70,8 @@ type Server struct {
 	writeVerifier      [8]byte       // random per server instance, changes on restart
 	idleTimeout        time.Duration // timeout reading the next request
 	writeTimeout       time.Duration // timeout writing one reply
+	cbTimeout          time.Duration // timeout waiting for a callback's reply
+	cbDelayBackoff     time.Duration // first wait after a CB_SEQUENCE DELAY, doubling
 	MaxInFlightPerConn int
 	log                *slog.Logger
 	startedAt          time.Time
@@ -176,6 +179,8 @@ func NewServer(fs vfs.TernVFS, stagingStore staging.Store, logger *slog.Logger) 
 		writeVerifier:      verf,
 		idleTimeout:        5 * time.Minute,
 		writeTimeout:       5 * time.Minute,
+		cbTimeout:          10 * time.Second,
+		cbDelayBackoff:     100 * time.Millisecond,
 		MaxInFlightPerConn: DefaultMaxInFlightPerConn,
 		log:                logger,
 		hydrationSlots:     make(chan struct{}, maxConcurrentHydrations),

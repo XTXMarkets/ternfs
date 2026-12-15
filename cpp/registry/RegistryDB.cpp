@@ -30,13 +30,20 @@ static constexpr auto WRITABLE_BLOCKSERVICES_CF_NAME = "writable_blockservices";
 
 std::vector<rocksdb::ColumnFamilyDescriptor>
 RegistryDB::getColumnFamilyDescriptors() {
+    // Every heartbeat rewrites the whole value and readers scan the full CF per batch.
+    // Flush about once per heartbeat round and compact right away, so scans don't
+    // skip a pile of old versions of each key.
+    rocksdb::ColumnFamilyOptions blockServicesOptions;
+    blockServicesOptions.write_buffer_size = 8 << 20;
+    blockServicesOptions.level0_file_num_compaction_trigger = 1;
+
     return {
         {rocksdb::kDefaultColumnFamilyName, {}},
         {REGISTRY_CF_NAME, {}},
         {LOCATIONS_CF_NAME, {}},
         {SHARDS_CF_NAME, {}},
         {CDC_CF_NAME, {}},
-        {BLOCKSERVICES_CF_NAME, {}},
+        {BLOCKSERVICES_CF_NAME, blockServicesOptions},
         {LAST_SERVICE_HEARTBEAT_CF_NAME, {}},
         {WRITABLE_BLOCKSERVICES_CF_NAME, {}},
     };
@@ -179,6 +186,8 @@ void RegistryDB::processLogEntries(std::vector<LogsDBLogEntry>& logEntries, std:
         buf.ensureFinished();
         auto requestTime = logEntry.entryTime;
         lastRequestTime = std::max(lastRequestTime, requestTime);
+        // entry times are wall clock, heartbeats written below the cursor would never go stale
+        _staleScanFrom = std::min(_staleScanFrom, requestTime.ns);
         uint8_t reqOffset = 0;
         for (auto &reqContainer : logEntry.requests.els) {
             auto& res = writeResults.emplace_back();
@@ -1125,14 +1134,33 @@ void RegistryDB::_recalculateShardBlockServices(bool writableChanged) {
 }
 
 bool RegistryDB::_updateStaleBlockServices(TernTime now) {
+    uint64_t staleDelay = _options.staleDelay.ns;
+    if (now.ns < staleDelay) {
+        return false;
+    }
+    // Refreshed heartbeats leave tombstones sorted before every live key, so we only
+    // look at [cursor, first non stale) instead of walking them from the start each time.
+    uint64_t firstNotStale = now.ns - staleDelay + 1;
+    if (_staleScanFrom >= firstNotStale) {
+        return false;
+    }
+    StaticValue<LastHeartBeatKey> lowerKey;
+    lowerKey().setLastSeen(_staleScanFrom);
+    lowerKey().setServiceType(ServiceType::REGISTRY);
+    lowerKey()._setServiceBytes(FBytesArr<MAX_SERVICE_KEY_SIZE>{});
+    StaticValue<LastHeartBeatKey> upperKey;
+    upperKey().setLastSeen(firstNotStale);
+    upperKey().setServiceType(ServiceType::REGISTRY);
+    upperKey()._setServiceBytes(FBytesArr<MAX_SERVICE_KEY_SIZE>{});
+    auto upperBound = upperKey.toSlice();
+    rocksdb::ReadOptions readOptions;
+    readOptions.iterate_upper_bound = &upperBound;
+
     rocksdb::WriteBatch writeBatch;
     bool writableChanged = false;
-    auto *it = _db->NewIterator(rocksdb::ReadOptions(), _lastHeartBeatCf);
-    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+    auto *it = _db->NewIterator(readOptions, _lastHeartBeatCf);
+    for (it->Seek(lowerKey.toSlice()); it->Valid(); it->Next()) {
         auto lastHeartBeat = ExternalValue<LastHeartBeatKey>::FromSlice(it->key());
-        if (TernTime(lastHeartBeat().lastSeen()) + _options.staleDelay > now) {
-            break;
-        }
         if (lastHeartBeat()._serviceType() != ServiceType::BLOCK_SERVICE) {
             continue;
         }
@@ -1157,6 +1185,7 @@ bool RegistryDB::_updateStaleBlockServices(TernTime now) {
     ROCKS_DB_CHECKED(it->status());
     delete it;
     ROCKS_DB_CHECKED(_db->Write({}, &writeBatch));
+    _staleScanFrom = firstNotStale;
     return writableChanged;
 }
 

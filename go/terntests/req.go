@@ -5,14 +5,22 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
+	"io"
+	"math/rand/v2"
+
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/core/bufpool"
 	"github.com/XTXMarkets/ternfs/go/core/log"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
-	"io"
 )
+
+func newChaCha8(seed uint64) *rand.ChaCha8 {
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], seed)
+	return rand.NewChaCha8(key)
+}
 
 type edge struct {
 	name     string
@@ -64,7 +72,7 @@ func createFile(
 	}
 	constructResp := msgs.ConstructFileResp{}
 	shardReq(log, client, dirId.Shard(), &constructReq, &constructResp)
-	rand := wyhash.New(dataSeed)
+	rand := newChaCha8(dataSeed)
 	if size > 0 {
 		var spanPolicy msgs.SpanPolicy
 		if _, err := client.ResolveDirectoryInfoEntry(log, dirInfoCache, dirId, &spanPolicy); err != nil {

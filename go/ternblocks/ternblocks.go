@@ -25,11 +25,9 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
-	"math/rand"
-	mrand "math/rand"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/signal"
@@ -314,9 +312,9 @@ func registerPeriodically(
 		registrationCount++
 		var waitFor time.Duration
 		if registrationCount < 3 {
-			waitFor = 5*time.Second + time.Duration(mrand.Uint64()%uint64((5*time.Second).Nanoseconds()))
+			waitFor = 5*time.Second + time.Duration(rand.Uint64()%uint64((5*time.Second).Nanoseconds()))
 		} else {
-			waitFor = minimumRegisterInterval + time.Duration(mrand.Uint64()%uint64(variantRegisterInterval.Nanoseconds()))
+			waitFor = minimumRegisterInterval + time.Duration(rand.Uint64()%uint64(variantRegisterInterval.Nanoseconds()))
 		}
 		log.Info("registered with %v (%v alive), waiting %v", env.registryConn.RegistryAddress(), len(blockServices), waitFor)
 		time.Sleep(waitFor)
@@ -810,7 +808,7 @@ func writeBlock(
 func testWrite(
 	log *log.Logger, env *env, blockServiceId msgs.BlockServiceId, basePath string, size uint64, conn *net.TCPConn,
 ) error {
-	filePath := path.Join(basePath, fmt.Sprintf("tmp.test-write%d", rand.Int63()))
+	filePath := path.Join(basePath, fmt.Sprintf("tmp.test-write%d", rand.Int64()))
 	defer os.Remove(filePath)
 	err := writeBlockInternal(log, env, io.LimitedReader{R: conn, N: int64(size)}, blockServiceId, 0, msgs.BlockId(0), filePath)
 	if err != nil {
@@ -1309,7 +1307,6 @@ func raiseAlerts(log *log.Logger, env *env, blockServices map[msgs.BlockServiceI
 
 func sendMetrics(l *log.Logger, env *env, influxDB *log.InfluxDB, blockServices map[msgs.BlockServiceId]*blockService, failureDomain string) {
 	metrics := log.MetricsBuilder{}
-	rand := wyhash.New(mrand.Uint64())
 	alert := l.NewNCAlert(10 * time.Second)
 	failureDomainEscaped := strings.ReplaceAll(failureDomain, " ", "-")
 	for {

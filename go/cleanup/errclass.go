@@ -9,6 +9,7 @@ import (
 	"errors"
 	"github.com/XTXMarkets/ternfs/go/client"
 	"github.com/XTXMarkets/ternfs/go/msgs"
+	"io"
 	"net"
 	"os"
 	"syscall"
@@ -21,13 +22,18 @@ func errIsTolerable(c *client.Client, bsId msgs.BlockServiceId, err error) bool 
 	if err == nil {
 		return false
 	}
-	if os.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) {
+	// msgs.TIMEOUT is the block service shedding load, not a fault.
+	if os.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, msgs.TIMEOUT) {
 		return true
 	}
 	if errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, syscall.EADDRINUSE) {
+		errors.Is(err, syscall.EADDRINUSE) ||
+		// dropped conn: every request queued on it fails with one of these
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) {
 		return true
 	}
 	var ne net.Error

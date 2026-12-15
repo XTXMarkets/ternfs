@@ -17,6 +17,7 @@ import (
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/openstate"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/testutil"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
 
 // cbTestClient is a client connection that also serves callbacks: its
@@ -229,6 +230,20 @@ func newCBSession(t *testing.T) *cbSessionFixture {
 	return newCBSessionOn(t, srv, addr)
 }
 
+// newCBSessionTimeout is newCBSession on a server whose callbacks time out
+// after d and whose DELAY retries start at 1 ms.
+func newCBSessionTimeout(t *testing.T, d time.Duration) *cbSessionFixture {
+	t.Helper()
+	srv, err := NewServer(vfs.NewLocalTernVFS(t.TempDir()), newTestStaging(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.cbTimeout, srv.cbDelayBackoff = d, time.Millisecond
+	addr, cleanup := serveTestServer(t, srv)
+	t.Cleanup(cleanup)
+	return newCBSessionOn(t, srv, addr)
+}
+
 // newCBSessionOn is newCBSession on a server the test built.
 func newCBSessionOn(t *testing.T, srv *Server, addr string) *cbSessionFixture {
 	t.Helper()
@@ -272,22 +287,6 @@ func newCBSessionLimits(t *testing.T, srv *Server, addr string, backReq, backReq
 }
 
 func (f *cbSessionFixture) next() uint32 { f.xid++; return f.xid }
-
-// awaitSenderStopped waits until the session's callback sender has
-// processed the reply to the recall at seq and stopped. It reads cbTimeout
-// for its reply timer before it can process that reply, though the reply
-// itself can arrive first; once it has stopped it reads nothing more. The
-// caller makes sure nothing starts it again (no pressure, no SEQUENCE), so
-// that a test's cleanup may then restore the timeout.
-func (f *cbSessionFixture) awaitSenderStopped(t *testing.T, seq uint32) {
-	t.Helper()
-	sess := f.session(t)
-	waitFor(t, "sender exit", func() bool {
-		sess.cb.mu.Lock()
-		defer sess.cb.mu.Unlock()
-		return sess.cb.seq == seq+1 && !sess.cb.running
-	})
-}
 
 func (f *cbSessionFixture) session(t *testing.T) *session {
 	t.Helper()
@@ -347,17 +346,10 @@ func (ss *sessionStore) accountingSessions() map[SessionID]*session {
 	return out
 }
 
-func shortCallbackTimeout(t *testing.T, d time.Duration) {
-	old, oldBackoff := cbTimeout, cbDelayBackoff
-	cbTimeout, cbDelayBackoff = d, time.Millisecond
-	t.Cleanup(func() { cbTimeout, cbDelayBackoff = old, oldBackoff })
-}
-
 // CB_NULL probes the new back connection; its reply marks the path up and
 // its loss raises the path-down flags, which a late reply clears.
 func TestCBNullMarksPath(t *testing.T) {
-	shortCallbackTimeout(t, 100*time.Millisecond)
-	f := newCBSession(t)
+	f := newCBSessionTimeout(t, 100*time.Millisecond)
 	call, ok := f.client.nextCall(testutil.ChannelTimeout)
 	if !ok || cbProc(call) != cbProcNull || binary.BigEndian.Uint32(call[12:]) != 0x40000001 {
 		t.Fatal("no CB_NULL to the callback program")
@@ -365,7 +357,7 @@ func TestCBNullMarksPath(t *testing.T) {
 	if flags, _ := f.sequence(t); flags != 0 {
 		t.Fatalf("flags %#x while probing", flags)
 	}
-	time.Sleep(3 * cbTimeout)
+	time.Sleep(3 * f.srv.cbTimeout)
 	if flags, _ := f.sequence(t); flags != nfs4.SEQ4_STATUS_CB_PATH_DOWN_SESSION|nfs4.SEQ4_STATUS_CB_PATH_DOWN {
 		t.Fatalf("flags %#x after a lost CB_NULL", flags)
 	}
@@ -437,9 +429,8 @@ func TestCBRecallSlotOncePerPressure(t *testing.T) {
 // disconnect the same sequence goes out on another back connection, or
 // waits for a BIND.
 func TestCBResendOnlyAfterDisconnect(t *testing.T) {
-	shortCallbackTimeout(t, 50*time.Millisecond)
 	t.Run("other-connection", func(t *testing.T) {
-		f := newCBSession(t)
+		f := newCBSessionTimeout(t, 50*time.Millisecond)
 		f.client.answerNull(t)
 		second := newCBTestClient(t, f.addr)
 		res := second.compound(1000, admissionBind(f.ts.id, nfs4.CDFC4_BACK_OR_BOTH, false))
@@ -459,7 +450,7 @@ func TestCBResendOnlyAfterDisconnect(t *testing.T) {
 			t.Fatal("no recall")
 		}
 		_, seq, _, _ := cbRecall(t, call)
-		if _, resent := f.client.nextCall(4 * cbTimeout); resent {
+		if _, resent := f.client.nextCall(4 * f.srv.cbTimeout); resent {
 			t.Fatal("resent on the same connection while it is up")
 		}
 		if _, resent := second.nextCall(10 * time.Millisecond); resent {
@@ -475,10 +466,9 @@ func TestCBResendOnlyAfterDisconnect(t *testing.T) {
 		}
 		second.answerSequence(t, call, nfs4.NFS4_OK)
 		f.pressure(t, false)
-		f.awaitSenderStopped(t, seq)
 	})
 	t.Run("bind", func(t *testing.T) {
-		f := newCBSession(t)
+		f := newCBSessionTimeout(t, 50*time.Millisecond)
 		f.client.answerNull(t)
 		f.pressure(t, true)
 		f.sequence(t)
@@ -508,16 +498,14 @@ func TestCBResendOnlyAfterDisconnect(t *testing.T) {
 		}
 		third.answerSequence(t, call, nfs4.NFS4_OK)
 		f.pressure(t, false)
-		f.awaitSenderStopped(t, seq)
 	})
 }
 
 // An actual DELAY reply is retried with the same sequence, up to three
 // times; MISORDERED faults the backchannel.
 func TestCBSequenceReplies(t *testing.T) {
-	shortCallbackTimeout(t, time.Second)
 	t.Run("delay", func(t *testing.T) {
-		f := newCBSession(t)
+		f := newCBSessionTimeout(t, time.Second)
 		f.client.answerNull(t)
 		f.pressure(t, true)
 		f.sequence(t)
@@ -542,7 +530,7 @@ func TestCBSequenceReplies(t *testing.T) {
 		f.pressure(t, false)
 	})
 	t.Run("misordered", func(t *testing.T) {
-		f := newCBSession(t)
+		f := newCBSessionTimeout(t, time.Second)
 		f.client.answerNull(t)
 		f.pressure(t, true)
 		f.sequence(t)
@@ -937,8 +925,7 @@ func TestCallbacksWaitForAnsweredPath(t *testing.T) {
 // A callback that timed out marks the path unresponsive, but its late,
 // validated reply marks it up again, so later callbacks still go out.
 func TestLateCallbackReplyRestoresPath(t *testing.T) {
-	shortCallbackTimeout(t, 50*time.Millisecond)
-	f := newCBSession(t)
+	f := newCBSessionTimeout(t, 50*time.Millisecond)
 	f.client.answerNull(t)
 	f.pressure(t, true)
 	f.sequence(t)
@@ -946,7 +933,7 @@ func TestLateCallbackReplyRestoresPath(t *testing.T) {
 	if !ok {
 		t.Fatal("no recall")
 	}
-	time.Sleep(4 * cbTimeout)
+	time.Sleep(4 * f.srv.cbTimeout)
 	f.client.answerSequence(t, call, nfs4.NFS4_OK)
 	f.pressure(t, false)
 	f.sequence(t)
@@ -961,7 +948,6 @@ func TestLateCallbackReplyRestoresPath(t *testing.T) {
 	}
 	f.client.answerSequence(t, call, nfs4.NFS4_OK)
 	f.pressure(t, false)
-	f.awaitSenderStopped(t, 2)
 }
 
 // A back channel offering no slots never gets a CB_COMPOUND;

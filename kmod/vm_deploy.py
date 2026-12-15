@@ -30,19 +30,19 @@ def build_and_upload(build_type: str) -> None:
         f"build/{build_type}/nfsd",
     ]
 
+    # Ignore known_hosts: the VM at localhost:2223 is throwaway and a
+    # freshly-prepared image presents new host keys, which would otherwise
+    # mismatch a key recorded by an earlier run.
+    ssh = "ssh -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i ../kmod/image-key -l fmazzol"
     subprocess.run(
-        [
-            "rsync",
-            "-p",
-            "--quiet",
-            "-e",
-            # Ignore known_hosts: the VM at localhost:2223 is throwaway and a
-            # freshly-prepared image presents new host keys, which would
-            # otherwise mismatch a key recorded by an earlier run.
-            "ssh -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i ../kmod/image-key -l fmazzol",
-        ]
+        ["rsync", "-p", "--quiet", "-e", ssh]
         + [str(REPO_DIR / f) for f in test_binaries]
         + ["localhost:tern/"],
+        check=True,
+    )
+    # terntests' nfs functional test runs these over its NFS mount.
+    subprocess.run(
+        ["rsync", "-rp", "--quiet", "-e", ssh, str(REPO_DIR / "go/nfsd/test/functional"), "localhost:tern/"],
         check=True,
     )
 

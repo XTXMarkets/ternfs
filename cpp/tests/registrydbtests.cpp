@@ -707,6 +707,96 @@ TEST_CASE("RegisterBlockServices") {
     }
 }
 
+TEST_CASE("BlockServiceStaleness") {
+    RegistryOptions options;
+    TempRegistryDB db(LogLevel::LOG_ERROR);
+    db.open(options);
+
+    auto heartbeat = [&](uint64_t id, TernTime at) {
+        std::vector<LogsDBLogEntry> logEntries;
+        std::vector<RegistryDBWriteResult> writeResults;
+        auto& entry = logEntries.emplace_back();
+        entry.idx = db->lastAppliedLogEntry() + 1;
+        RegistryDBLogEntry registryLogEntry;
+        registryLogEntry.entryTime = at;
+        RegisterBlockServiceInfo info;
+        info.id = BlockServiceId(id);
+        info.locationId = DEFAULT_LOCATION;
+        info.storageClass = 1;
+        info.failureDomain.name = "test-fd";
+        info.secretKey = "test-secret-key";
+        info.capacityBytes = 1000000;
+        info.availableBytes = 500000;
+        info.path = "/test/path";
+        parseIpv4Addr("1.2.3.4:8080", info.addrs.addrs[0]);
+        registryLogEntry.requests.els.emplace_back().setRegisterBlockServices().blockServices.els.emplace_back(info);
+        entry.value.resize(registryLogEntry.packedSize());
+        BincodeBuf buf((char*)entry.value.data(), entry.value.size());
+        registryLogEntry.pack(buf);
+        buf.ensureFinished();
+        db->processLogEntries(logEntries, writeResults);
+        REQUIRE(writeResults.size() == 1);
+        CHECK(writeResults[0].err == TernError::NO_ERROR);
+    };
+    auto isStale = [&](uint64_t id) {
+        std::vector<FullBlockServiceInfo> services;
+        db->blockServices(services);
+        auto service = std::find_if(services.begin(), services.end(),
+            [&](const FullBlockServiceInfo& candidate) { return candidate.id.u64 == id; });
+        REQUIRE(service != services.end());
+        return (service->flags & BlockServiceFlags::STALE) != BlockServiceFlags::EMPTY;
+    };
+
+    auto t0 = ternNow();
+    auto delay = options.staleDelay;
+    heartbeat(1, t0);
+    heartbeat(2, t0 + 1_sec);
+
+    SUBCASE("staleAfterDelayOnly") {
+        // 3 keeps heartbeating and moves time forward, refreshed keys leave tombstones behind
+        for (int i = 2; i < 100; i++) {
+            heartbeat(3, t0 + Duration(i * (1_sec).ns));
+            CHECK(!isStale(1));
+        }
+        heartbeat(3, t0 + delay - Duration(1));
+        CHECK(!isStale(1));
+        heartbeat(3, t0 + delay);
+        CHECK(isStale(1));
+        CHECK(!isStale(2));
+        heartbeat(3, t0 + delay + 1_sec);
+        CHECK(isStale(2));
+        CHECK(!isStale(3));
+        // back from the dead and stale again
+        heartbeat(1, t0 + delay + 2_sec);
+        CHECK(!isStale(1));
+        heartbeat(3, t0 + delay + delay + 2_sec);
+        CHECK(isStale(1));
+    }
+
+    SUBCASE("heartbeatInThePast") {
+        auto t1 = t0 + delay + delay;
+        heartbeat(3, t1);
+        CHECK(isStale(1));
+        CHECK(isStale(2));
+        // clock went back, 4 lands below where we already scanned
+        heartbeat(4, t0 + 2_sec);
+        CHECK(!isStale(4));
+        heartbeat(3, t1 + 1_sec);
+        CHECK(isStale(4));
+        CHECK(!isStale(3));
+    }
+
+    SUBCASE("reopen") {
+        heartbeat(3, t0 + delay - Duration(1));
+        CHECK(!isStale(1));
+        db.close();
+        db.open(options);
+        heartbeat(3, t0 + delay);
+        CHECK(isStale(1));
+        CHECK(!isStale(2));
+    }
+}
+
 TEST_CASE("ShardBlockServices") {
     RegistryOptions options;
     TempRegistryDB db(LogLevel::LOG_ERROR);

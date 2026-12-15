@@ -68,15 +68,6 @@ fi
 out_dir=build/$build_variant
 mkdir -p $out_dir
 
-${PWD}/go/build.py --generate # generate C++ files
-
-# build C++
-${PWD}/cpp/build.py $build_variant --cmake-build-type=$cmake_build_type $static_flag
-
-# build go
-${PWD}/go/build.py $static_flag
-
-# copy binaries
 binaries=(
     cpp/build/$build_variant/registry/ternregistry
     cpp/build/$build_variant/shard/ternshard
@@ -94,6 +85,49 @@ binaries=(
     go/nfsd/nfsd
 )
 
+# Binary names after the build variant build and copy only those binaries.
+# Without them, everything is built, tests included.
+shift
+selected=("$@")
+cpp_targets=()
+go_paths=()
+if [ ${#selected[@]} -gt 0 ]; then
+    binaries_to_copy=()
+    for name in "${selected[@]}"; do
+        found=false
+        for binary in "${binaries[@]}"; do
+            if [ "$(basename $binary)" = "$name" ]; then
+                binaries_to_copy+=($binary)
+                found=true
+            fi
+        done
+        if ! $found; then
+            echo "unknown binary: $name" >&2
+            exit 2
+        fi
+    done
+    binaries=("${binaries_to_copy[@]}")
+    for binary in "${binaries[@]}"; do
+        case $binary in
+            cpp/*) cpp_targets+=($(basename $binary)) ;;
+            go/*) go_paths+=($(dirname ${binary#go/})) ;;
+        esac
+    done
+fi
+
+${PWD}/go/build.py --generate # generate C++ files
+
+# build C++
+if [ ${#selected[@]} -eq 0 ] || [ ${#cpp_targets[@]} -gt 0 ]; then
+    ${PWD}/cpp/build.py $build_variant --cmake-build-type=$cmake_build_type $static_flag "${cpp_targets[@]}"
+fi
+
+# build go
+if [ ${#selected[@]} -eq 0 ] || [ ${#go_paths[@]} -gt 0 ]; then
+    ${PWD}/go/build.py $static_flag "${go_paths[@]}"
+fi
+
+# copy binaries
 for binary in "${binaries[@]}"; do
     cp $binary $out_dir
 done

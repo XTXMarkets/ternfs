@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -794,7 +795,9 @@ private:
     static constexpr Duration PROXIED_REUQEST_TIMEOUT = 100_ms;
     std::unordered_map<uint64_t, ProxyShardReq> _proxyShardRequests; // outstanding proxied shard requests
     std::unordered_map<uint64_t, std::pair<LogIdx, TernTime>> _proxyCatchupRequests; // outstanding logsdb catchup requests to primary leader
-    std::unordered_map<uint64_t, std::pair<ShardRespContainer, ProxyShardReq>> _proxiedResponses; // responses from primary location that we need to send back to client
+    // Keyed by (checkpoint, proxy request id): prepare errors share the primary's lastReleased, so
+    // checkpoints repeat. Ordered so everything at or below the applied index is released together.
+    std::map<std::pair<uint64_t, uint64_t>, std::pair<ShardRespContainer, ProxyShardReq>> _proxiedResponses;
 
     std::vector<ProxyLogsDBRequest> _proxyReadRequests; // currently processing proxied read requests
     std::vector<LogIdx>  _proxyReadRequestsIndices;  // indices from above reuqests as LogsDB api needs them
@@ -1139,7 +1142,7 @@ public:
                         // if we are primary location, all writes should be triggered by requests
                         ALWAYS_ASSERT(_shared.options.isProxyLocation());
                         // we are proxy location there are writes not initiated by us and we behave like follower
-                        // we are not leader, we can not do any checks and there is no response to send
+                        // responses waiting on this entry are released once the batch is applied
                         ShardRespContainer _;
                         _shared.shardDB.applyLogEntry(logsDBEntry.idx.u64, shardEntry,  _);
                         continue;
@@ -1170,14 +1173,6 @@ public:
                                 ShardRespMsg resp;
                                 _shared.shardDB.applyLogEntry(logsDBEntry.idx.u64, shardEntry,  resp.body);
                                 resp.id = request.msg.id;
-                                auto it = _proxiedResponses.find(logsDBEntry.idx.u64);
-                                if (it != _proxiedResponses.end()) {
-                                    ALWAYS_ASSERT(_shared.options.isProxyLocation());
-                                    it->second.second.finished = ternNow();
-                                    logSlowProxyReq(it->second.second);
-                                    resp.body = std::move(it->second.first);
-                                    _proxiedResponses.erase(it);
-                                }
                                 if (resp.body.kind() == ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE) {
                                     ShardRespContainer tmpResp;
                                     switch (request.msg.body.kind()) {
@@ -1308,6 +1303,7 @@ public:
             _tryReplicateToOtherLocations();
             _logsDBEntries.clear();
         }
+        _sendProxiedResponses(LogIdx(_currentLogIndex));
     }
 
     void _processCathupReads() {
@@ -1481,6 +1477,52 @@ public:
         if (elapsed > 5_sec) {
             LOG_ERROR(_env, "slow proxy requests, elapsed %s, waiting response %s, waiting log apply %s", elapsed, req.gotLogIdx - req.created, req.finished-req.gotLogIdx);
         }
+    }
+
+    void _forwardProxyResponse(ProxyShardReq& proxyReq, ShardRespContainer responseBody) {
+        proxyReq.finished = ternNow();
+        logSlowProxyReq(proxyReq);
+        auto& req = proxyReq.req;
+        ALWAYS_ASSERT(req.protocol == SHARD_REQ_PROTOCOL_VERSION);
+        bool dropArtificially = _packetDropRand.generate64() % 10'000 < _outgoingPacketDropProbability;
+        ShardRespMsg response;
+        response.id = req.msg.id;
+        response.body = std::move(responseBody);
+        if (response.body.kind() == ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE) {
+            ShardRespContainer tmpResp;
+            switch (req.msg.body.kind()) {
+                case ShardMessageKind::ADD_SPAN_INITIATE:
+                {
+                    auto& addResp = tmpResp.setAddSpanInitiate();
+                    addResp.blocks = std::move(response.body.getAddSpanAtLocationInitiate().resp.blocks);
+                    response.body.setAddSpanInitiate().blocks = std::move(addResp.blocks);
+                    break;
+                }
+                case ShardMessageKind::ADD_SPAN_INITIATE_WITH_REFERENCE:
+                {
+                    auto& addResp = tmpResp.setAddSpanInitiateWithReference();
+                    addResp.resp.blocks = std::move(response.body.getAddSpanAtLocationInitiate().resp.blocks);
+                    response.body.setAddSpanInitiateWithReference().resp.blocks = std::move(addResp.resp.blocks);
+                    break;
+                }
+                case ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE:
+                {
+                    break;
+                }
+                default:
+                    ALWAYS_ASSERT(false, "Unexpected response kind %s for request kind %s", response.body.kind(), req.msg.body.kind());
+            }
+        }
+        packShardResponse(_env, _shared, _shared.sock().addr(), _sender, dropArtificially, req, response);
+        ALWAYS_ASSERT(_inFlightRequestKeys.erase(InFlightRequestKey{req.msg.id, req.clientAddr}) == 1);
+    }
+
+    void _sendProxiedResponses(LogIdx applied) {
+        auto last = _proxiedResponses.upper_bound({applied.u64, UINT64_MAX});
+        for (auto it = _proxiedResponses.begin(); it != last; ++it) {
+            _forwardProxyResponse(it->second.second, std::move(it->second.first));
+        }
+        _proxiedResponses.erase(_proxiedResponses.begin(), last);
     }
 
     void logsDBStep() {
@@ -1759,55 +1801,16 @@ public:
             auto& req = it->second.req;
             it->second.gotLogIdx = now;
 
+            if (unlikely(req.msg.id == 0)) {
+                // fire and forget: the client wants no response, so there is nothing to forward or park
+                _proxyShardRequests.erase(it);
+                continue;
+            }
+
             // it is possible we already applied the log entry, forward the response
             if (resp.body.checkPointIdx <= _logsDB.getLastContinuous()) {
-                if (likely(req.msg.id)) {
-                    LOG_DEBUG(_env, "applying log entry for request %s kind %s from %s", req.msg.id, req.msg.body.kind(), req.clientAddr);
-                } else {
-                    LOG_DEBUG(_env, "applying request-less log entry");
-                    // client does not care about response
-                    _proxyShardRequests.erase(it);
-                    continue;
-                }
-                it->second.finished = now;
-
-                logSlowProxyReq(it->second);
-
-                // depending on protocol we need different kind of responses
-                bool dropArtificially = _packetDropRand.generate64() % 10'000 < _outgoingPacketDropProbability;
-                ALWAYS_ASSERT(req.protocol == SHARD_REQ_PROTOCOL_VERSION);
-                {
-                    ShardRespMsg forwarded_resp;
-                    forwarded_resp.id = req.msg.id;
-                    forwarded_resp.body = std::move(resp.body.resp);
-                    if (forwarded_resp.body.kind() == ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE) {
-                        ShardRespContainer tmpResp;
-                        switch (req.msg.body.kind()) {
-                            case ShardMessageKind::ADD_SPAN_INITIATE:
-                            {
-                                auto& addResp = tmpResp.setAddSpanInitiate();
-                                addResp.blocks = std::move(forwarded_resp.body.getAddSpanAtLocationInitiate().resp.blocks);
-                                forwarded_resp.body.setAddSpanInitiate().blocks = std::move(addResp.blocks);
-                                break;
-                            }
-                            case ShardMessageKind::ADD_SPAN_INITIATE_WITH_REFERENCE:
-                            {
-                                auto& addResp = tmpResp.setAddSpanInitiateWithReference();
-                                addResp.resp.blocks = std::move(forwarded_resp.body.getAddSpanAtLocationInitiate().resp.blocks);
-                                forwarded_resp.body.setAddSpanInitiateWithReference().resp.blocks = std::move(addResp.resp.blocks);
-                                break;
-                            }
-                            case ShardMessageKind::ADD_SPAN_AT_LOCATION_INITIATE:
-                            {
-                                break;
-                            }
-                            default:
-                                ALWAYS_ASSERT(false, "Unexpected response kind %s for request kind %s", forwarded_resp.body.kind(), req.msg.body.kind());
-                        }
-                    }
-                    packShardResponse(_env, _shared, _shared.sock().addr(), _sender, dropArtificially, req, forwarded_resp);
-                }
-                ALWAYS_ASSERT(_inFlightRequestKeys.erase(InFlightRequestKey{req.msg.id, req.clientAddr}) == 1);
+                LOG_DEBUG(_env, "applying log entry for request %s kind %s from %s", req.msg.id, req.msg.body.kind(), req.clientAddr);
+                _forwardProxyResponse(it->second, std::move(resp.body.resp));
                 _proxyShardRequests.erase(it);
                 continue;
             }
@@ -1821,9 +1824,12 @@ public:
             }
 
             // we have the response but we will not reply immediately as we need to wait for logsDB to apply the log entry to guarantee
-            // read your own writes
-            _logIdToShardRequest.insert({resp.body.checkPointIdx.u64, std::move(req)});
-            _proxiedResponses.insert({resp.body.checkPointIdx.u64, std::pair<ShardRespContainer, ProxyShardReq>({std::move(resp.body.resp), std::move(it->second)})});
+            // read your own writes. Later responses for this proxy id are dropped above, as it leaves _proxyShardRequests.
+            auto inserted = _proxiedResponses.emplace(
+                std::make_pair(resp.body.checkPointIdx.u64, resp.id),
+                std::make_pair(std::move(resp.body.resp), std::move(it->second))
+            ).second;
+            ALWAYS_ASSERT(inserted);
             _proxyShardRequests.erase(it);
         }
 

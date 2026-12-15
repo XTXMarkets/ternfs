@@ -95,7 +95,7 @@ ssh "${SSH_OPTS[@]}" fmazzol@localhost "sudo dpkg -i /tmp/*.deb"
 
 ./vm_deploy.py
 
-ssh "${SSH_OPTS[@]}" fmazzol@localhost "tern/terntests -verbose -nfs -filter '$filter' -cfg fsTest.dontMigrate -cfg fsTest.dontDefrag -cfg fsTest.corruptFileProb=0 $short $leader_only $preserve_ddir -binaries-dir tern 2>&1" | tee -a test-out
+ssh "${SSH_OPTS[@]}" fmazzol@localhost "tern/terntests -verbose -nfs -nfs-functional-dir tern/functional -filter '$filter' -cfg fsTest.dontMigrate -cfg fsTest.dontDefrag -cfg fsTest.corruptFileProb=0 $short $leader_only $preserve_ddir -binaries-dir tern 2>&1" | tee -a test-out
 
 echo 'Unmounting NFS'
 timeout -s KILL 300 ssh "${SSH_OPTS[@]}" fmazzol@localhost "grep nfs4 /proc/mounts | awk '{print \$2}' | xargs -r sudo umount" || true

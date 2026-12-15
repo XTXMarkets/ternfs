@@ -89,11 +89,12 @@ func metadataRoutingClient(t *testing.T, timeouts timing.ReqTimeouts, addr msgs.
 	c := &Client{shardTimeout: &shardTimeout, cdcTimeout: &cdcTimeout}
 	c.SetAddrs(addr, &[256]msgs.AddrsInfo{addr})
 	logger := log.NewLogger(os.Stderr, &log.LoggerOptions{Level: log.ERROR})
-	c.clientMetadata.sock = &metadataSendTestSocket{UDPConn: sock, send: send}
-	if err := c.clientMetadata.init(logger, c); err != nil {
+	cm := &clientMetadata{sock: &metadataSendTestSocket{UDPConn: sock, send: send}}
+	if err := cm.init(logger, c); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.clientMetadata.close)
+	t.Cleanup(cm.close)
+	c.metadataSockets = []*clientMetadata{cm}
 	return c, logger
 }
 
@@ -263,7 +264,7 @@ func TestMetadataSendRetryDoesNotBlockOtherRequests(t *testing.T) {
 	receiveMetadata(t, firstSend)
 	// Queue the healthy request before releasing the failed send.
 	healthy := make(chan *metadataProcessorResponse, 1)
-	c.clientMetadata.incoming <- &metadataProcessorRequest{
+	c.metadataSockets[0].incoming <- &metadataProcessorRequest{
 		requestId: c.newRequestId(), timeout: time.Second, shard: 0,
 		req: &msgs.LookupReq{DirId: msgs.ROOT_DIR_INODE_ID, Name: "healthy"}, resp: &msgs.LookupResp{}, respCh: healthy,
 	}

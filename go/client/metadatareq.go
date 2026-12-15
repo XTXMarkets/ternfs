@@ -54,6 +54,9 @@ func (c *Client) metadataRequest(
 	timeouts := c.shardTimeout
 	startedAt := time.Now()
 	requestId := c.newRequestId()
+	// Every attempt goes out of the same socket, since the shards and the CDC
+	// recognise a retry by its source address and request id.
+	cm := c.pickMetadataSocket()
 	// Missing replies and transient send failures use the same retry timeout.
 	timeoutAlertQuietPeriod := 10 * time.Second
 	if shid < 0 {
@@ -77,7 +80,7 @@ func (c *Client) metadataRequest(
 		if counters != nil {
 			atomic.AddUint64(&counters.Attempts, 1)
 		}
-		c.clientMetadata.incoming <- &metadataProcessorRequest{
+		cm.incoming <- &metadataProcessorRequest{
 			requestId: requestId,
 			timeout:   timeout,
 			shard:     shid,

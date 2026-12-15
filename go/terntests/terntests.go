@@ -15,10 +15,10 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/managedprocess"
 	lrecover "github.com/XTXMarkets/ternfs/go/core/recover"
 	"github.com/XTXMarkets/ternfs/go/core/timing"
-	"github.com/XTXMarkets/ternfs/go/core/wyhash"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"io"
 	"io/ioutil"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -84,6 +84,7 @@ type RunTests struct {
 	registryPort            uint16
 	mountPoint              string
 	withNfsMount            func(string, func(string, func(time.Duration)))
+	nfsFunctionalDir        string
 	terncliExe              string
 	kmod                    bool
 	short                   bool
@@ -392,6 +393,11 @@ func (r *RunTests) run(
 		r.test(log, "nfs lease recovery", "", func(counters *client.ClientCounters) {
 			r.withNfsMount("lease-recovery", nfsLeaseRecoveryTest)
 		})
+		r.test(log, "nfs functional", "", func(counters *client.ClientCounters) {
+			r.withNfsMount("functional", func(mountPoint string, _ func(time.Duration)) {
+				nfsFunctionalTest(r.nfsFunctionalDir, mountPoint)
+			})
+		})
 	}
 
 	parallelDirsOpts := &parallelDirsOpts{
@@ -639,7 +645,7 @@ func (r *RunTests) run(
 		"seek to extend",
 		"",
 		func(counters *client.ClientCounters) {
-			rand := wyhash.New(42)
+			rand := newChaCha8(42)
 			for i := 0; i < 100; i++ {
 				fn := path.Join(r.mountPoint, fmt.Sprintf("test%v", i))
 				f, err := os.OpenFile(fn, os.O_CREATE|os.O_WRONLY, 0644)
@@ -657,11 +663,11 @@ func (r *RunTests) run(
 					// testing multiple spans is probably not worth it, the code
 					// is identical
 					sz := int64(rand.Uint64()%10000 + 1) // ]0, 10000]
-					if rand.Uint32()%2 == 0 {            // hole
+					if uint32(rand.Uint64())%2 == 0 {    // hole
 						var whence int
 						var seekOffset int64
 						expectedOffset := offset + sz
-						switch rand.Uint32() % 3 {
+						switch uint32(rand.Uint64()) % 3 {
 						case 0:
 							whence = io.SeekStart
 							seekOffset = expectedOffset
@@ -760,7 +766,7 @@ func (r *RunTests) run(
 		"ftruncate",
 		"",
 		func(counters *client.ClientCounters) {
-			rand := wyhash.New(42)
+			rand := newChaCha8(42)
 			for i := 0; i < 100; i++ {
 				fn := path.Join(r.mountPoint, fmt.Sprintf("test%v", i))
 				f, err := os.OpenFile(fn, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
@@ -780,7 +786,7 @@ func (r *RunTests) run(
 				var expectedErr bool
 				var bytesAdded int64
 				var expectedSize int64
-				switch rand.Uint32() % 3 {
+				switch uint32(rand.Uint64()) % 3 {
 				case 0:
 					bytesAdded = 0
 					expectedErr = false
@@ -1060,7 +1066,6 @@ func killBlockServices(
 	killDuration := time.Second * 10
 	gracePeriod := time.Second * 10
 	log.Info("will kill block service for %v", killDuration)
-	rand := wyhash.New(uint64(time.Now().UnixNano()))
 	go func() {
 		defer func() { lrecover.HandleRecoverChan(log, terminateChan, recover()) }()
 		lc := net.ListenConfig{
@@ -1081,7 +1086,7 @@ func killBlockServices(
 			pause.Lock()
 			var victim blockServiceVictim
 			{
-				ix := int(rand.Uint64()) % len(bsProcs)
+				ix := rand.IntN(len(bsProcs))
 				j := 0
 				var procId managedprocess.ManagedProcessId
 				for procId = range bsProcs {
@@ -1218,6 +1223,7 @@ func main() {
 	closeTrackerObject := flag.String("close-tracker-object", "", "Compiled BPF object to track explicitly closed files")
 	nfs := flag.Bool("nfs", false, "Also start an nfsd NFSv4 server and run the suite against an NFS kernel mount. Requires root and a kernel NFS client (mount -t nfs4).")
 	nfsPort := flag.Uint("nfs-port", 2049, "TCP port for the nfsd server when -nfs is set.")
+	nfsFunctionalDir := flag.String("nfs-functional-dir", "", "nfsd functional scripts for the nfs functional test. If not provided, go/nfsd/test/functional in -repo-dir.")
 	flag.Var(&overrides, "cfg", "Config overrides")
 	flag.Parse()
 	noRunawayArgs()
@@ -1292,6 +1298,9 @@ func main() {
 			panic("no caller information")
 		}
 		*repoDir = path.Dir(path.Dir(path.Dir(filename)))
+	}
+	if *nfsFunctionalDir == "" {
+		*nfsFunctionalDir = path.Join(*repoDir, "go", "nfsd", "test", "functional")
 	}
 
 	logFile := path.Join(*dataDir, "test-log")
@@ -1718,6 +1727,7 @@ func main() {
 			registryPort:            registryPort,
 			mountPoint:              mountPoint,
 			withNfsMount:            withNfsMount,
+			nfsFunctionalDir:        *nfsFunctionalDir,
 			terncliExe:              goExes.CliExe,
 			kmod:                    *kmod,
 			short:                   *short,
