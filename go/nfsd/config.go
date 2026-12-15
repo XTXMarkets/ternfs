@@ -37,7 +37,9 @@ type config struct {
 	Registry string `json:"registry"`
 	// Exports are the directories clients may reach; at least one is
 	// required, and "/" exports the whole filesystem. The directories
-	// above an export list only the way down to it.
+	// above an export list only the way down to it. An entry of type
+	// "exclude" is a directory inside an export that clients may not
+	// reach.
 	Exports []export `json:"exports"`
 	// HandleSecret is where the secret that signs every filehandle is.
 	// Without it a filehandle is a bare inode id, which a client can
@@ -89,11 +91,21 @@ type config struct {
 	XmonAppType string `json:"xmon_app_type"`
 }
 
-// export is one directory clients may reach.
+// export is one directory clients may reach, or one inside such a
+// directory that they may not.
 type export struct {
 	// Path is the directory's absolute path in the served filesystem.
 	Path string `json:"path"`
+	// Type is exportType, or left out, for a directory clients may reach,
+	// and excludeType for one they may not. The order of the entries does
+	// not matter: an exclude applies to the export it is inside.
+	Type string `json:"type,omitempty"`
 }
+
+const (
+	exportType  = "export"
+	excludeType = "exclude"
+)
 
 // secretSource says where a secret is: exactly one of Value and File is
 // set. The secret is hex digits wherever it is.
@@ -184,9 +196,22 @@ func parseConfig(fs *flag.FlagSet, args []string) (config, error) {
 
 // exportPaths returns the paths of the exports, in order.
 func (c *config) exportPaths() []string {
-	paths := make([]string, len(c.Exports))
-	for i, e := range c.Exports {
-		paths[i] = e.Path
+	var paths []string
+	for _, e := range c.Exports {
+		if e.Type != excludeType {
+			paths = append(paths, e.Path)
+		}
+	}
+	return paths
+}
+
+// excludePaths returns the paths of the excluded directories, in order.
+func (c *config) excludePaths() []string {
+	var paths []string
+	for _, e := range c.Exports {
+		if e.Type == excludeType {
+			paths = append(paths, e.Path)
+		}
 	}
 	return paths
 }
@@ -231,10 +256,17 @@ func (c *config) validate(path string) error {
 	case c.InfluxOrigin != "" && c.Filesystem == "":
 		return errorf("filesystem is required with influx_db_origin")
 	}
-	if len(c.Exports) == 0 {
+	for _, e := range c.Exports {
+		switch e.Type {
+		case "", exportType, excludeType:
+		default:
+			return errorf("exports: %q has type %q, which is not %s or %s", e.Path, e.Type, exportType, excludeType)
+		}
+	}
+	if len(c.exportPaths()) == 0 {
 		return errorf(`exports is required; [{"path": "/"}] exports the whole filesystem`)
 	}
-	if err := vfs.CheckExports(c.exportPaths()); err != nil {
+	if err := vfs.CheckExports(c.exportPaths(), c.excludePaths()); err != nil {
 		return errorf("exports: %v", err)
 	}
 	if c.HandleSecret != nil {

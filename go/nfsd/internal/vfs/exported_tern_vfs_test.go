@@ -70,7 +70,7 @@ func listNames(t *testing.T, fs TernVFS, dir InodeID) []string {
 // every change; the export itself is the backend's.
 func TestExportedTernVFS(t *testing.T) {
 	inner := exportTree(t)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil)
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestExportedTernVFSSiblings(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner = NewLocalTernVFS(inner.root)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"}, nil)
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestExportedTernVFSSiblings(t *testing.T) {
 // with everything under it, and so is the one it replaced at its new name.
 func TestExportedTernVFSReplacedAncestor(t *testing.T) {
 	inner := exportTree(t)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil)
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestExportedTernVFSReplacedAncestor(t *testing.T) {
 
 func TestExportedTernVFSLookupParentAfterMove(t *testing.T) {
 	inner := exportTree(t)
-	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/top"}, nil)
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/top"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,22 +231,28 @@ func TestExportedTernVFSLookupParentAfterMove(t *testing.T) {
 
 func TestCheckExports(t *testing.T) {
 	for _, tc := range []struct {
-		exports []string
-		want    string // empty if accepted
+		exports  []string
+		excludes []string
+		want     string // empty if accepted
 	}{
-		{[]string{"/"}, ""},
-		{[]string{"/projects/alpha", "/projects/beta", "/top"}, ""},
-		{[]string{"/projects/alp", "/projects/alpha"}, ""},
-		{[]string{"projects"}, `export "projects" is not an absolute path`},
-		{[]string{"/projects/"}, `export "/projects/" is not an absolute path`},
-		{[]string{"/top", "/top"}, `export "/top" is listed twice`},
-		{[]string{"/projects", "/projects/alpha"}, `export "/projects/alpha" is inside export "/projects"`},
-		{[]string{"/projects/alpha", "/projects"}, `export "/projects/alpha" is inside export "/projects"`},
-		{[]string{"/top", "/"}, `export "/top" is inside export "/"`},
+		{[]string{"/"}, nil, ""},
+		{[]string{"/projects/alpha", "/projects/beta", "/top"}, nil, ""},
+		{[]string{"/projects/alp", "/projects/alpha"}, nil, ""},
+		{[]string{"projects"}, nil, `export "projects" is not an absolute path`},
+		{[]string{"/projects/"}, nil, `export "/projects/" is not an absolute path`},
+		{[]string{"/top", "/top"}, nil, `export "/top" is listed twice`},
+		{[]string{"/projects", "/projects/alpha"}, nil, `export "/projects/alpha" is inside export "/projects"`},
+		{[]string{"/projects/alpha", "/projects"}, nil, `export "/projects/alpha" is inside export "/projects"`},
+		{[]string{"/top", "/"}, nil, `export "/top" is inside export "/"`},
+		{[]string{"/projects", "/top"}, []string{"/projects/alpha/private", "/top/private"}, ""},
+		{[]string{"/projects"}, []string{"/projects"}, `exclude "/projects" is an export`},
+		{[]string{"/projects/alpha"}, []string{"/projects"}, `exclude "/projects" is not inside an export`},
+		{[]string{"/projects/alpha"}, []string{"/projects/alp"}, `exclude "/projects/alp" is not inside an export`},
+		{[]string{"/"}, []string{"/projects", "/projects/alpha"}, `exclude "/projects/alpha" is inside exclude "/projects"`},
 	} {
-		err := CheckExports(tc.exports)
+		err := CheckExports(tc.exports, tc.excludes)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), tc.want)) {
-			t.Errorf("CheckExports(%q) = %v, want %q", tc.exports, err, tc.want)
+			t.Errorf("CheckExports(%q, %q) = %v, want %q", tc.exports, tc.excludes, err, tc.want)
 		}
 	}
 }
@@ -264,9 +270,73 @@ func TestExportedTernVFSRejected(t *testing.T) {
 		{"/link/alpha", "export /link/alpha: /link is a symlink"},
 		{"/projects/alpha/", `export "/projects/alpha/" is not an absolute path`},
 	} {
-		_, err := NewExportedTernVFS(inner, []string{tc.export}, nil)
+		_, err := NewExportedTernVFS(inner, []string{tc.export}, nil, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
 			t.Errorf("export %q: %v, want an error starting %q", tc.export, err, tc.want)
 		}
+	}
+	// A missing exclude is an error too, not an exclude of nothing.
+	_, err := NewExportedTernVFS(inner, []string{"/"}, []string{"/projects/missing"}, nil)
+	if want := "exclude /projects/missing: looking up /projects/missing"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("exclude of a missing directory: %v, want an error starting %q", err, want)
+	}
+}
+
+// The parts of an exclude that the server's TestExcludedDirectory does not
+// reach through NFS: LookupParent, Symlink, LinkFile, and a directory that
+// another TernFS client moves.
+func TestExcludedDirectory(t *testing.T) {
+	inner := exportTree(t)
+	projects := lookupPath(t, inner, "/projects")
+	other := lookupPath(t, inner, "/projects/other")
+	top := lookupPath(t, inner, "/top")
+	fs, err := NewExportedTernVFS(inner, []string{"/projects", "/top"}, []string{"/projects/alpha"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		if err != errExcluded {
+			t.Errorf("%s: %v, want NFS4ERR_ACCESS", what, err)
+		}
+		if got := fs.ClassifyMutation(0, err); got != MutationNotApplied {
+			t.Errorf("%s: classified %v, want not applied", what, got)
+		}
+	}
+
+	_, err = fs.LookupParent(lookupPath(t, inner, "/projects/alpha/file"))
+	refused("LookupParent of an entry inside", err)
+	_, err = fs.Symlink(projects, "alpha", "other")
+	refused("Symlink", err)
+	fileID, cookie, err := fs.ConstructFile(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused("LinkFile", fs.LinkFile(fileID, cookie, projects, "alpha", strings.NewReader("")))
+	if _, err := fs.Mkdir(other, "alpha"); err != nil {
+		t.Errorf("Mkdir of the same name in another directory: %v", err)
+	}
+	edge, err := inner.LookupEdge(projects, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Moved by another TernFS client, the directory is still excluded
+	// under its new name, and its old name stays refused.
+	if err := inner.RenameEdge(projects, "alpha", edge, top, "moved"); err != nil {
+		t.Fatal(err)
+	}
+	if got := listNames(t, fs, top); len(got) != 0 {
+		t.Errorf("Readdir /top = %q, want nothing", got)
+	}
+	_, err = fs.Lookup(top, "moved")
+	refused("Lookup of the moved directory", err)
+	if _, err := inner.Mkdir(projects, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fs.Lookup(projects, "alpha")
+	refused("Lookup of the old name", err)
+	if got := listNames(t, fs, projects); !slices.Equal(got, []string{"other"}) {
+		t.Errorf("Readdir /projects = %q, want only other", got)
 	}
 }

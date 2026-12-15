@@ -29,7 +29,7 @@ import (
 // handle out, which it does only for an inode a client reached through the
 // export it names. Since the export is signed too, a client cannot move a
 // handle into another export. A handle stays valid when its inode is later
-// moved out of the export.
+// moved out of the export, or when a directory above it is later excluded.
 
 const (
 	// MinHandleSecretSize is the least size of a handle secret, in bytes.
@@ -90,13 +90,17 @@ func (x *ExportedTernVFS) AppendHandle(buf []byte, id InodeID, export InodeID) [
 // wrong size, or a MAC that does not verify. That is a forged or corrupt
 // handle, or one from before the handle secret changed. A handle with a
 // valid MAC whose export is no longer exported, or whose directory is no
-// longer above the exports, is NFS4ERR_STALE: it has been revoked.
+// longer above the exports, is NFS4ERR_STALE: it has been revoked. So is
+// the handle of a directory that is now excluded, signed or not.
 func (x *ExportedTernVFS) ResolveHandle(fh []byte) (id InodeID, export InodeID, err error) {
 	if len(fh) != x.HandleSize() {
 		return 0, 0, errBadHandle
 	}
 	id = InodeID(binary.BigEndian.Uint64(fh))
 	if !x.SignsHandles() {
+		if x.Excluded(id) {
+			return 0, 0, errStaleHandle
+		}
 		return id, 0, nil
 	}
 	want := x.handleMAC(fh[:16])
@@ -111,6 +115,9 @@ func (x *ExportedTernVFS) ResolveHandle(fh []byte) (id InodeID, export InodeID, 
 			return 0, 0, errStaleHandle
 		}
 	} else if _, ok := x.roots[export]; !ok {
+		return 0, 0, errStaleHandle
+	}
+	if x.Excluded(id) {
 		return 0, 0, errStaleHandle
 	}
 	return id, x.ExportVia(export, id), nil
