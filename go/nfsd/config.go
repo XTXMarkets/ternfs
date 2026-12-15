@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/XTXMarkets/ternfs/go/core/log"
@@ -37,6 +39,12 @@ type config struct {
 	// required, and "/" exports the whole filesystem. The directories
 	// above an export list only the way down to it.
 	Exports []export `json:"exports"`
+	// HandleSecret is where the secret that signs every filehandle is.
+	// Without it a filehandle is a bare inode id, which a client can
+	// forge to reach any inode, exported or not.
+	HandleSecret *secretSource `json:"handle_secret"`
+	// handleSecret is the secret HandleSecret names, read by validate.
+	handleSecret []byte
 	// Staging is the staging directory: writes, sessions and client
 	// records. Required.
 	Staging string `json:"staging"`
@@ -85,6 +93,39 @@ type config struct {
 type export struct {
 	// Path is the directory's absolute path in the served filesystem.
 	Path string `json:"path"`
+}
+
+// secretSource says where a secret is: exactly one of Value and File is
+// set. The secret is hex digits wherever it is.
+type secretSource struct {
+	// Value is the secret itself.
+	Value string `json:"value"`
+	// File is a file holding the secret.
+	File string `json:"file"`
+}
+
+// read returns the secret, at least vfs.MinHandleSecretSize bytes. Its
+// errors do not quote the secret.
+func (s *secretSource) read() ([]byte, error) {
+	text := s.Value
+	switch {
+	case (s.Value == "") == (s.File == ""):
+		return nil, errors.New("exactly one of value and file is required")
+	case s.File != "":
+		data, err := os.ReadFile(s.File)
+		if err != nil {
+			return nil, err
+		}
+		text = strings.TrimSpace(string(data))
+	}
+	secret, err := hex.DecodeString(text)
+	switch {
+	case err != nil:
+		return nil, errors.New("the secret is not an even number of hex digits")
+	case len(secret) < vfs.MinHandleSecretSize:
+		return nil, fmt.Errorf("the secret is %d bytes, fewer than %d", len(secret), vfs.MinHandleSecretSize)
+	}
+	return secret, nil
 }
 
 // duration is a time.Duration written in JSON as a Go duration string,
@@ -169,7 +210,7 @@ func (c *config) load(path string) error {
 }
 
 // validate rejects settings the server cannot run with, naming the key and
-// the config file at path.
+// the config file at path. It also reads the handle secret.
 func (c *config) validate(path string) error {
 	errorf := func(format string, args ...any) error {
 		return fmt.Errorf("config file %s: %s", path, fmt.Sprintf(format, args...))
@@ -195,6 +236,13 @@ func (c *config) validate(path string) error {
 	}
 	if err := vfs.CheckExports(c.exportPaths()); err != nil {
 		return errorf("exports: %v", err)
+	}
+	if c.HandleSecret != nil {
+		secret, err := c.HandleSecret.read()
+		if err != nil {
+			return errorf("handle_secret: %v", err)
+		}
+		c.handleSecret = secret
 	}
 	switch log.XmonAppType(c.XmonAppType) {
 	case log.XMON_NEVER, log.XMON_DAYTIME, log.XMON_CRITICAL:

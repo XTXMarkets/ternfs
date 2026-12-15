@@ -3714,7 +3714,7 @@ func TestReadOnlyRefusesChanges(t *testing.T) {
 	}{
 		{"CREATE", func(w *nfs4.COMPOUND4argsWriter) {
 			w.AppendArgarray_Putrootfh()
-			admissionCreate(w, "dir")
+			mkdirOp(w, "dir")
 		}},
 		{"REMOVE", func(w *nfs4.COMPOUND4argsWriter) {
 			w.AppendArgarray_Putrootfh()
@@ -6218,7 +6218,7 @@ func TestReaddirEntryXDRSize(t *testing.T) {
 				respMask: respMask,
 			}
 			if tc.statOK {
-				re.attrData = encodeAttrs(respMask, fileOwner{}, id, ni)
+				re.attrData = (&Server{}).encodeAttrs(respMask, id, 0, ni)
 			}
 
 			predicted := readdirEntryXDRSize(&re)

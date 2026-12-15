@@ -204,11 +204,14 @@ func (s *Server) Start(ctx context.Context) error {
 	s.epoch++
 	// libnfs offers sessions only as NFSv4.2. The kernel guest and pynfs
 	// ask for 4.1 explicitly, so accepting 4.2 does not change what they use.
+	// The handle secret makes the clients work with signed filehandles,
+	// the longer and stricter kind.
 	settings := map[string]any{"addr": s.Addr, "staging": s.Staging, "registry": s.Suite.Registry,
 		"allow_minor_version_2": true, "verbose": true,
 		"exports": []struct {
 			Path string `json:"path"`
 		}{{Path: "/"}},
+		"handle_secret": map[string]string{"value": "6e6673642074657374206861726e657373206b6579"},
 	}
 	if s.StatusAddr != "" {
 		settings["status_addr"] = s.StatusAddr

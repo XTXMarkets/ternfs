@@ -36,12 +36,15 @@ func admissionWritableServer(t *testing.T, fs vfs.TernVFS) *Server {
 	return srv
 }
 
-func admissionLookup(w *nfs4.COMPOUND4argsWriter, name string) {
+// lookupOp appends a LOOKUP of name.
+func lookupOp(w *nfs4.COMPOUND4argsWriter, name string) {
 	op := w.AppendArgarray_Lookup()
 	op.Resume(op.StartObjname().SetData([]byte(name)).Finish())
 	w.Resume(op.Finish())
 }
-func admissionCreate(w *nfs4.COMPOUND4argsWriter, name string) {
+
+// mkdirOp appends a CREATE of directory name.
+func mkdirOp(w *nfs4.COMPOUND4argsWriter, name string) {
 	op := w.AppendArgarray_Create()
 	op.SetObjtype_Nf4dir()
 	op.Resume(op.StartObjname().SetData([]byte(name)).Finish())
@@ -96,7 +99,7 @@ func TestResponseAdmissionReadFullRPCBoundary(t *testing.T) {
 				}
 				wire := admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 					w.AppendArgarray_Putrootfh()
-					admissionLookup(w, "file")
+					lookupOp(w, "file")
 					op := w.AppendArgarray_Read()
 					op.SetCount(5)
 				}), ts, 0, 1, cache)
@@ -149,7 +152,7 @@ func TestResponseAdmissionMutationThenOversizedRead(t *testing.T) {
 		op.Resume(op.StartOldname().SetData([]byte("old")).Finish())
 		op.Resume(op.StartNewname().SetData([]byte("new")).Finish())
 		w.Resume(op.Finish())
-		admissionLookup(w, "new")
+		lookupOp(w, "new")
 		r := w.AppendArgarray_Read()
 		r.SetCount(80 << 10)
 		w.AppendArgarray_Getfh()
@@ -210,7 +213,7 @@ func TestResponseAdmissionHandleBeforeEffect(t *testing.T) {
 				wire := admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 					w.AppendArgarray_Putrootfh()
 					if opnum == nfs4.OP_CREATE {
-						admissionCreate(w, "birth")
+						mkdirOp(w, "birth")
 					} else {
 						admissionOpen(w, clientID, "birth")
 					}
@@ -391,7 +394,7 @@ func TestResponseAdmissionPanicPreservesEarlierMutation(t *testing.T) {
 	wire := admissionSequence(buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Putrootfh()
 		admissionRemove(w, "victim")
-		admissionLookup(w, "reader")
+		lookupOp(w, "reader")
 		r := w.AppendArgarray_Read()
 		r.SetCount(4)
 		w.AppendArgarray_Getfh()
@@ -646,7 +649,7 @@ func TestBackendErrorsKeepSession(t *testing.T) {
 		}, func(w *nfs4.COMPOUND4argsWriter) { admissionRemove(w, "victim") }, nfs4.OP_REMOVE, nfs4.NFS4ERR_LOCKED},
 		{"SETATTR SetTime timeout", func(inner vfs.TernVFS) vfs.TernVFS {
 			return &publishFaultVFS{TernVFS: inner, setTimeErr: msgs.TIMEOUT}
-		}, func(w *nfs4.COMPOUND4argsWriter) { admissionLookup(w, "victim"); mtime(w) }, nfs4.OP_SETATTR, nfs4.NFS4ERR_DELAY},
+		}, func(w *nfs4.COMPOUND4argsWriter) { lookupOp(w, "victim"); mtime(w) }, nfs4.OP_SETATTR, nfs4.NFS4ERR_DELAY},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
