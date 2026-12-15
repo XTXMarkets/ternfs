@@ -110,6 +110,9 @@ type Server struct {
 
 	// owner is the owner and group every file reports; SetOwner sets it.
 	owner fileOwner
+	// modes are the modes directories and files report; SetModeMasks sets
+	// them.
+	modes fileModes
 }
 
 type mutationTarget struct {
@@ -147,6 +150,13 @@ const DefaultMaxInFlightPerConn = 64
 // Call it before Serve.
 func (s *Server) SetOwner(user, group string) {
 	s.owner = fileOwner{user: user, group: group}
+}
+
+// SetModeMasks makes every directory report mode 0777 without the bits of
+// dmask, and every file 0777 without the bits of fmask. Call it before
+// Serve.
+func (s *Server) SetModeMasks(dmask, fmask uint32) {
+	s.modes = fileModes{dir: 0o777 &^ dmask, file: 0o777 &^ fmask}
 }
 
 // SetReplyWorkBudget bounds the reply work admitted at once across all
@@ -187,6 +197,7 @@ func NewServer(fs vfs.TernVFS, stagingStore staging.Store, logger *slog.Logger) 
 		metrics:            newMetrics(),
 		unlinkSessionFile:  (*sessionstore.File).Unlink,
 		removeClientRecord: records.Remove,
+		modes:              defaultFileModes,
 	}
 	s.SetClock(time.Now)
 	s.opens.Now = s.now

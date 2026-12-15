@@ -181,15 +181,24 @@ func inodeNFSType(id vfs.InodeID) uint32 {
 	}
 }
 
-// inodeNFSMode returns the NFS permission mode for an inode.
-func inodeNFSMode(id vfs.InodeID) uint32 {
+// fileModes are the modes every directory and every file reports.
+type fileModes struct {
+	dir, file uint32
+}
+
+// defaultFileModes are the modes reported unless SetModeMasks changes them.
+var defaultFileModes = fileModes{dir: 0o755, file: 0o644}
+
+// mode returns the NFS permission mode for an inode. A symlink's is always
+// 0777.
+func (m fileModes) mode(id vfs.InodeID) uint32 {
 	switch id.Type() {
 	case vfs.InodeTypeDir:
-		return 0755
+		return m.dir
 	case vfs.InodeTypeSymlink:
-		return 0777
+		return 0o777
 	default:
-		return 0644
+		return m.file
 	}
 }
 
@@ -307,7 +316,7 @@ func (s *Server) appendAttrs(buf []byte, mask attrMask, id vfs.InodeID, ni vfs.N
 
 	// Word 1 attributes (bits 32-63).
 	if mask[1]&(1<<(nfs4.FATTR4_MODE-32)) != 0 {
-		buf = binary.BigEndian.AppendUint32(buf, inodeNFSMode(id))
+		buf = binary.BigEndian.AppendUint32(buf, s.modes.mode(id))
 	}
 	if mask[1]&(1<<(nfs4.FATTR4_NO_TRUNC-32)) != 0 {
 		buf = binary.BigEndian.AppendUint32(buf, nfs4.TRUE)

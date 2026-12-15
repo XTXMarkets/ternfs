@@ -46,6 +46,8 @@ func TestConfigDefaults(t *testing.T) {
 		Exports:         []export{{Path: "/"}},
 		Owner:           "nobody",
 		OwnerGroup:      "nogroup",
+		Dmask:           0o022,
+		Fmask:           0o133,
 		ReplyWorkMiB:    8192,
 		MaxInFlight:     64,
 		MetricsInterval: duration(10 * time.Second),
@@ -65,7 +67,9 @@ func TestConfigFile(t *testing.T) {
 		"exports": [{"path": "/projects/alpha/private", "type": "exclude"}, {"path": "/projects/alpha"},
 			{"path": "/projects/beta", "type": "export"}],
 		"reply_work_budget_mib": 1024,
-		"metrics_interval": "30s"
+		"metrics_interval": "30s",
+		"dmask": "000",
+		"fmask": "111"
 	}`)
 	cfg, err := parseTestConfig(t, "-config", path)
 	if err != nil {
@@ -80,6 +84,8 @@ func TestConfigFile(t *testing.T) {
 		{Path: "/projects/beta", Type: "export"}}
 	want.ReplyWorkMiB = 1024
 	want.MetricsInterval = duration(30 * time.Second)
+	want.Dmask = 0
+	want.Fmask = 0o111
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("got %+v, want %+v", cfg, want)
 	}
@@ -108,6 +114,9 @@ func TestConfigFileRejected(t *testing.T) {
 	}{
 		{"unknown key", `{"staging": "/s", "registry": "r", "v": true}`, `config file PATH: json: unknown field "v"`},
 		{"bad duration", `{"metrics_interval": "30"}`, "config file PATH: json: cannot unmarshal \"30\" into Go struct field config.metrics_interval"},
+		{"mask not a string", `{"dmask": 22}`, "config file PATH: json: cannot unmarshal 22 into Go struct field config.dmask"},
+		{"mask not octal", `{"fmask": "089"}`, "config file PATH: json: cannot unmarshal \"089\" into Go struct field config.fmask"},
+		{"mask beyond the permission bits", `{"fmask": "1000"}`, "config file PATH: json: cannot unmarshal \"1000\" into Go struct field config.fmask"},
 		{"trailing data", `{} {}`, "config file PATH: data after the top-level object"},
 		{"missing required key", `{"registry": "r"}`, "config file PATH: staging is required"},
 		{"no exports", `{"staging": "/s", "registry": "r"}`,
