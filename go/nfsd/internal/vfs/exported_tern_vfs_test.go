@@ -204,6 +204,31 @@ func TestExportedTernVFSReplacedAncestor(t *testing.T) {
 	}
 }
 
+func TestExportedTernVFSLookupParentAfterMove(t *testing.T) {
+	inner := exportTree(t)
+	fs, err := NewExportedTernVFS(inner, []string{"/projects/alpha", "/top"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := lookupPath(t, fs, "/projects")
+	top := lookupPath(t, fs, "/top")
+	for _, tc := range []struct {
+		parent InodeID
+		name   string
+	}{{projects, "alpha"}, {fs.RootID(), "projects"}} {
+		edge, err := inner.LookupEdge(tc.parent, tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := inner.RenameEdge(tc.parent, tc.name, edge, top, tc.name); err != nil {
+			t.Fatal(err)
+		}
+		if parent, err := fs.LookupParent(edge.ID); err != nil || parent != tc.parent {
+			t.Errorf("LookupParent of moved %s = %#x, %v, want %#x", tc.name, parent, err, tc.parent)
+		}
+	}
+}
+
 func TestCheckExports(t *testing.T) {
 	for _, tc := range []struct {
 		exports []string

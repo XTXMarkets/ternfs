@@ -334,9 +334,10 @@ not cover:
 1. Any client that can connect can mount any export. The secret does not
    identify clients.
 2. A filehandle stays valid after its file or directory is moved out of the
-   export by another TernFS client. From a directory moved out, the client
-   also reaches the directories it was moved under, up to the first one
-   above the exports.
+   export by another TernFS client. From a directory moved out of the
+   interior of an export, the client can also walk up through its new
+   parents. At an export root or a directory above one, LOOKUPP follows
+   the export path recorded at startup.
 3. A client with direct network access to TernFS needs no filehandle at all.
 
 With a secret, a RENAME from one export into another gets

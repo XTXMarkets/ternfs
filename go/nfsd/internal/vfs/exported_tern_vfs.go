@@ -35,6 +35,8 @@ type ExportedTernVFS struct {
 	// entries in it that lead to an export: each name and the inode it
 	// named at startup.
 	above map[InodeID]map[string]InodeID
+	// parents records the reverse of the directory edges in above.
+	parents map[InodeID]InodeID
 	// roots maps the root directory of each export to the export's path.
 	roots map[InodeID]string
 	// secret keys the MAC in every filehandle; nil leaves them unsigned.
@@ -80,6 +82,7 @@ func NewExportedTernVFS(fs TernVFS, exports []string, handleSecret []byte) (*Exp
 		return nil, fmt.Errorf("handle secret of %d bytes, shorter than %d", len(handleSecret), MinHandleSecretSize)
 	}
 	above := make(map[InodeID]map[string]InodeID)
+	parents := make(map[InodeID]InodeID)
 	roots := make(map[InodeID]string)
 	for _, e := range exports {
 		dirPath, dirID := "/", fs.RootID()
@@ -97,6 +100,7 @@ func NewExportedTernVFS(fs TernVFS, exports []string, handleSecret []byte) (*Exp
 				above[dirID] = make(map[string]InodeID)
 			}
 			above[dirID][name] = id
+			parents[id] = dirID
 			dirPath, dirID = path.Join(dirPath, name), id
 			switch id.Type() {
 			case InodeTypeDir:
@@ -110,7 +114,7 @@ func NewExportedTernVFS(fs TernVFS, exports []string, handleSecret []byte) (*Exp
 		}
 		roots[dirID] = e
 	}
-	return &ExportedTernVFS{TernVFS: fs, above: above, roots: roots, secret: handleSecret}, nil
+	return &ExportedTernVFS{TernVFS: fs, above: above, parents: parents, roots: roots, secret: handleSecret}, nil
 }
 
 // AboveExport reports whether directory id is above an export, where every
@@ -148,6 +152,15 @@ func (x *ExportedTernVFS) Lookup(dirID InodeID, name string) (InodeID, error) {
 		return 0, os.ErrNotExist
 	}
 	return id, err
+}
+
+// LookupParent follows the configured path back from an export root or
+// its ancestors, even if another TernFS client has moved the directory.
+func (x *ExportedTernVFS) LookupParent(id InodeID) (InodeID, error) {
+	if parent, ok := x.parents[id]; ok {
+		return parent, nil
+	}
+	return x.TernVFS.LookupParent(id)
 }
 
 func (x *ExportedTernVFS) LookupEdge(dirID InodeID, name string) (Edge, error) {
