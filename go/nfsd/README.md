@@ -29,7 +29,7 @@ client records in TernFS starts on an empty directory; see
 
 | Document | Contents |
 | --- | --- |
-| [Deployment](DEPLOYMENT.md) | Deployment modes, guarantees, failure behaviour and known issues. |
+| [Deployment](DEPLOYMENT.md) | Deployment modes and what each guarantees and loses, known defects, operating requirements and metrics. |
 | [Recovery](RECOVERY.md) | Crash and lease recovery, staging inspection, quarantine and replacement procedures. |
 | [Design](DESIGN.md) | How the packages fit together: state ownership, writes and publication, the writer lifecycle, namespace changes, clients and leases, sessions across restarts and lock order. |
 | [Server](internal/server/README.md) | Request handling, sessions and slots, persistent sessions and the restart replay decision, client registration and confirmation, the lease gate, opens, the alias log, the staging lifecycle and the backchannel. |
@@ -89,6 +89,14 @@ startup.
   `nfs.example:/projects/alpha`. Each export must be a directory reached
   without symlinks, and none may be inside another. The directories above an
   export list only the way down to it and are read-only.
+- An entry of `exports` with `"type": "exclude"` is a directory inside an
+  export that clients may not reach, such as
+  `{"path": "/projects/alpha/private", "type": "exclude"}`. It is left out
+  of its parent's listing, and a client that names it gets `EACCES`. It must
+  exist, be a directory reached without symlinks, and be inside an export
+  and no other exclude. The order of the entries does not matter. What an
+  exclude does not cover is in
+  [excluded directories](DEPLOYMENT.md#excluded-directories).
 - `handle_secret` signs the filehandles, so that a client cannot reach a
   file by guessing its inode id. Without it the exports limit only clients
   that follow the protocol. It names where the secret is, in one of two
@@ -109,7 +117,7 @@ startup.
 | Key | Default | Setting |
 | --- | --- | --- |
 | `staging` | required | Staging directory: writes, sessions and client records. |
-| `exports` | required | Directories clients may reach, each `{"path": "/absolute/path"}`. |
+| `exports` | required | Directories clients may reach, each `{"path": "/absolute/path"}`, and directories inside them that they may not, each with `"type": "exclude"`. |
 | `registry`, `root` | one required | TernFS registry address, or a local directory to export for testing. |
 | `handle_secret` | off | Where the secret that signs filehandles is: `{"value": "<hex>"}` or `{"file": "/path"}`. |
 | `addr` | `:2049` | NFS listen address. |

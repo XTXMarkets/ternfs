@@ -15,7 +15,7 @@ var testHandleSecret = bytes.Repeat([]byte{0xa1}, MinHandleSecretSize)
 
 func signedExports(t *testing.T, inner TernVFS, exports []string, secret []byte) *ExportedTernVFS {
 	t.Helper()
-	fs, err := NewExportedTernVFS(inner, exports, secret)
+	fs, err := NewExportedTernVFS(inner, exports, nil, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,25 @@ func TestUnsignedHandles(t *testing.T) {
 }
 
 func TestShortHandleSecretRejected(t *testing.T) {
-	if _, err := NewExportedTernVFS(exportTree(t), []string{"/projects/alpha"}, testHandleSecret[:MinHandleSecretSize-1]); err == nil {
+	if _, err := NewExportedTernVFS(exportTree(t), []string{"/projects/alpha"}, nil, testHandleSecret[:MinHandleSecretSize-1]); err == nil {
 		t.Error("short secret accepted")
+	}
+}
+
+// The handle of a directory that is now excluded is stale, signed or not.
+func TestExcludedDirectoryHandles(t *testing.T) {
+	inner := exportTree(t)
+	for _, secret := range [][]byte{testHandleSecret, nil} {
+		before := signedExports(t, inner, []string{"/projects"}, secret)
+		projects := lookupPath(t, before, "/projects")
+		alpha := lookupPath(t, before, "/projects/alpha")
+		export := before.ExportVia(0, projects)
+		alphaFH := before.AppendHandle(nil, alpha, export)
+
+		fs, err := NewExportedTernVFS(inner, []string{"/projects"}, []string{"/projects/alpha"}, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHandleError(t, fs, "the excluded directory", alphaFH, nfs4.NFS4ERR_STALE)
 	}
 }

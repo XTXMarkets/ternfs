@@ -29,7 +29,7 @@ func TestSignedFilehandles(t *testing.T) {
 		t.Fatal(err)
 	}
 	inner := vfs.NewLocalTernVFS(root)
-	fs, err := vfs.NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"}, bytes.Repeat([]byte{1}, 32))
+	fs, err := vfs.NewExportedTernVFS(inner, []string{"/projects/alpha", "/projects/beta"}, nil, bytes.Repeat([]byte{1}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,7 +70,7 @@ func main() {
 		os.Exit(1)
 	}
 	slogger.Info("filesystem opened", "target", target)
-	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths(), cfg.handleSecret)
+	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths(), cfg.excludePaths(), cfg.handleSecret)
 	if err != nil {
 		slogger.Error("resolving exports", "err", err)
 		os.Exit(1)
@@ -80,7 +80,7 @@ func main() {
 			"path", cfg.Staging, "writers", n)
 		os.Exit(1)
 	}
-	slogger.Info("exports resolved", "exports", cfg.exportPaths(), "signed_filehandles", exported.SignsHandles())
+	slogger.Info("exports resolved", "exports", cfg.exportPaths(), "excludes", cfg.excludePaths(), "signed_filehandles", exported.SignsHandles())
 
 	srv, err := server.NewServer(exported, ss, slogger)
 	if err != nil {

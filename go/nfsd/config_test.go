@@ -62,7 +62,8 @@ func TestConfigFile(t *testing.T) {
 		"staging": "/s",
 		"verbose": true,
 		"read_only": true,
-		"exports": [{"path": "/projects/alpha"}, {"path": "/projects/beta"}],
+		"exports": [{"path": "/projects/alpha/private", "type": "exclude"}, {"path": "/projects/alpha"},
+			{"path": "/projects/beta", "type": "export"}],
 		"reply_work_budget_mib": 1024,
 		"metrics_interval": "30s"
 	}`)
@@ -75,7 +76,8 @@ func TestConfigFile(t *testing.T) {
 	want.Staging = "/s"
 	want.Verbose = true
 	want.ReadOnly = true
-	want.Exports = []export{{Path: "/projects/alpha"}, {Path: "/projects/beta"}}
+	want.Exports = []export{{Path: "/projects/alpha/private", Type: "exclude"}, {Path: "/projects/alpha"},
+		{Path: "/projects/beta", Type: "export"}}
 	want.ReplyWorkMiB = 1024
 	want.MetricsInterval = duration(30 * time.Second)
 	if !reflect.DeepEqual(cfg, want) {
@@ -110,6 +112,10 @@ func TestConfigFileRejected(t *testing.T) {
 		{"missing required key", `{"registry": "r"}`, "config file PATH: staging is required"},
 		{"no exports", `{"staging": "/s", "registry": "r"}`,
 			`config file PATH: exports is required; [{"path": "/"}] exports the whole filesystem`},
+		{"only excludes", `{"staging": "/s", "registry": "r", "exports": [{"path": "/projects", "type": "exclude"}]}`,
+			`config file PATH: exports is required; [{"path": "/"}] exports the whole filesystem`},
+		{"unknown export type", `{"staging": "/s", "registry": "r", "exports": [{"path": "/projects", "type": "include"}]}`,
+			`config file PATH: exports: "/projects" has type "include", which is not export or exclude`},
 		{"overlapping exports", `{"staging": "/s", "registry": "r", "exports": [{"path": "/projects"}, {"path": "/projects/alpha"}]}`,
 			`config file PATH: exports: export "/projects/alpha" is inside export "/projects"; exports must be disjoint`},
 		{"handle secret from two places", `{"staging": "/s", "registry": "r", "exports": [{"path": "/"}], "handle_secret": {"value": "00112233445566778899aabbccddeeff", "file": "/f"}}`,
