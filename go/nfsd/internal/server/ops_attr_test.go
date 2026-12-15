@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -163,6 +164,71 @@ func TestGetattrOwner(t *testing.T) {
 			got := getAttrData(t, nextOp(t, &iter).Value().AsGETATTR4resEntry().Value().AsGETATTR4resok())
 			if want := encodeString(encodeString(nil, test.user), test.group); !bytes.Equal(got, want) {
 				t.Fatalf("owner and group = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Directories and files report mode 0777 without the bits of the masks
+// given to SetModeMasks, and a symlink reports 0777 whatever the masks.
+func TestGetattrModeMasks(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		dmask, fmask      uint32
+		dirMode, fileMode uint32
+	}{
+		{"open", 0, 0, 0o777, 0o777},
+		{"masked", 0o027, 0o137, 0o750, 0o640},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+				t.Fatal(err)
+			}
+			srv, err := NewServer(vfs.NewLocalTernVFS(root), newTestStaging(t), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.SetModeMasks(test.dmask, test.fmask)
+			addr, cleanup := serveTestServer(t, srv)
+			defer cleanup()
+			conn := dial(t, addr)
+			defer conn.Close()
+
+			for i, want := range []struct {
+				name string // in the root; "" is the root itself
+				mode uint32
+			}{
+				{"", test.dirMode},
+				{"file", test.fileMode},
+				{"link", 0o777},
+			} {
+				res := sendCompound(t, conn, uint32(i+1), func(w *nfs4.COMPOUND4argsWriter) {
+					w.AppendArgarray_Putrootfh()
+					if want.name != "" {
+						lw := w.AppendArgarray_Lookup()
+						lw.Resume(lw.StartObjname().SetData([]byte(want.name)).Finish())
+						w.Resume(lw.Finish())
+					}
+					gw := w.AppendArgarray_Getattr()
+					bw := gw.StartAttrRequest()
+					bw.AppendData(0)
+					bw.AppendData(1 << (nfs4.FATTR4_MODE - 32))
+					gw.Resume(bw.Finish())
+					w.Resume(gw.Finish())
+				})
+				iter := expectOK(t, res)
+				nextOp(t, &iter) // PUTROOTFH
+				if want.name != "" {
+					nextOp(t, &iter) // LOOKUP
+				}
+				got := getAttrData(t, nextOp(t, &iter).Value().AsGETATTR4resEntry().Value().AsGETATTR4resok())
+				if len(got) != 4 || binary.BigEndian.Uint32(got) != want.mode {
+					t.Errorf("mode of %q = %x, want %#o", want.name, got, want.mode)
+				}
 			}
 		})
 	}

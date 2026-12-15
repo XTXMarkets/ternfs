@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,10 @@ type config struct {
 	// numeric id.
 	Owner      string `json:"owner"`
 	OwnerGroup string `json:"owner_group"`
+	// Dmask and Fmask are the permission bits every directory and every
+	// file leaves out of the mode 0777 it reports.
+	Dmask modeMask `json:"dmask"`
+	Fmask modeMask `json:"fmask"`
 	// AllowMinor2 also accepts NFSv4.2 COMPOUNDs, served as NFSv4.1 with
 	// every 4.2 operation unsupported.
 	AllowMinor2 bool `json:"allow_minor_version_2"`
@@ -140,6 +145,22 @@ func (s *secretSource) read() ([]byte, error) {
 	return secret, nil
 }
 
+// modeMask is permission bits written in JSON as a string of octal digits,
+// such as "022".
+type modeMask uint32
+
+func (m *modeMask) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if v, err := strconv.ParseUint(s, 8, 32); err == nil && v <= 0o777 {
+			*m = modeMask(v)
+			return nil
+		}
+	}
+	// The decoder names the key only in an UnmarshalTypeError.
+	return &json.UnmarshalTypeError{Value: string(b), Type: reflect.TypeFor[modeMask]()}
+}
+
 // duration is a time.Duration written in JSON as a Go duration string,
 // such as "30s".
 type duration time.Duration
@@ -161,6 +182,8 @@ func defaultConfig() config {
 		Addr:            ":2049",
 		Owner:           "nobody",
 		OwnerGroup:      "nogroup",
+		Dmask:           0o022,
+		Fmask:           0o133,
 		ReplyWorkMiB:    server.DefaultReplyWorkBudgetMiB,
 		MaxInFlight:     server.DefaultMaxInFlightPerConn,
 		MetricsInterval: duration(defaultMetricsInterval),

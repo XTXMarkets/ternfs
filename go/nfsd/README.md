@@ -123,6 +123,7 @@ startup.
 | `addr` | `:2049` | NFS listen address. |
 | `read_only` | `false` | Refuse every change to the filesystem. |
 | `owner`, `owner_group` | `nobody`, `nogroup` | Owner and group every file reports: `user@domain` or `group@domain` with the clients' idmap domain, or a numeric id. |
+| `dmask`, `fmask` | `"022"`, `"133"` | Permission bits every directory and every file leaves out of mode 0777, as strings of octal digits. The defaults report directories as 0755 and files as 0644. |
 | `allow_minor_version_2` | `false` | Accept NFSv4.2 compounds; see [NFS profile](#nfs-profile). |
 | `reply_work_budget_mib` | `8192` | Memory reserved for replies in flight, in MiB. |
 | `max_in_flight_per_connection` | `64` | Requests admitted per TCP connection. |

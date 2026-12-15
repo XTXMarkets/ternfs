@@ -92,6 +92,7 @@ func main() {
 	srv.AllowMinorVersion2 = cfg.AllowMinor2
 	srv.ReadOnly = cfg.ReadOnly
 	srv.SetOwner(cfg.Owner, cfg.OwnerGroup)
+	srv.SetModeMasks(uint32(cfg.Dmask), uint32(cfg.Fmask))
 	if cfg.ReadOnly {
 		slogger.Info("read-only: every change to the filesystem is refused")
 	}

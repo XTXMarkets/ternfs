@@ -251,6 +251,25 @@ any client that can connect can mount any export. Choose network access
 accordingly. The diagnostics API has no authentication either; see
 [Diagnostics](#diagnostics).
 
+### Ownership and modes
+
+Every file reports the same owner and group, `owner` and `owner_group`.
+Every directory reports one mode and every file another: 0777 without the
+bits of `dmask` and of `fmask`. They apply to the whole server, not to one
+export.
+
+The modes do not decide what a client may do. nfsd grants every client
+read, write and delete, whoever its user is. They matter in two cases:
+
+1. The Linux client refuses to execute a file whose mode has no execute
+   bit. To run programs from the mount, clear the execute bits in `fmask`,
+   for example `"fmask": "022"`.
+2. Programs that read the mode themselves, such as Samba, act on what it
+   says.
+
+A change of `dmask` or `fmask` takes a restart, and clients show the old
+modes until their attribute caches expire.
+
 ### Filehandle secrets
 
 Without a `handle_secret` a filehandle is a bare inode ID, which is easy to
