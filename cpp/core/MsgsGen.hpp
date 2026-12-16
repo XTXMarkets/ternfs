@@ -7955,7 +7955,7 @@ enum class ShardLogEntryKind : uint16_t {
     REMOVE_SPAN_CERTIFY = 20,
     REMOVE_OWNED_SNAPSHOT_FILE_EDGE = 21,
     SWAP_BLOCKS = 22,
-    MOVE_SPAN = 23,
+    MOVE_SPAN_DE_PR_EC_AT_ED = 23,
     SET_TIME = 24,
     REMOVE_ZERO_BLOCK_SERVICE_FILES = 25,
     SWAP_SPANS = 26,
@@ -7966,6 +7966,7 @@ enum class ShardLogEntryKind : uint16_t {
     MAKE_FILE_TRANSIENT = 31,
     HEARTBEAT = 32,
     REPLACE_BLOCKS = 33,
+    MOVE_SPAN = 34,
     EMPTY = 255,
 };
 
@@ -8615,7 +8616,7 @@ struct SwapBlocksEntry {
 
 std::ostream& operator<<(std::ostream& out, const SwapBlocksEntry& x);
 
-struct MoveSpanEntry {
+struct MoveSpanDEPRECATEDEntry {
     uint32_t spanSize;
     InodeId fileId1;
     uint64_t byteOffset1;
@@ -8626,12 +8627,12 @@ struct MoveSpanEntry {
 
     static constexpr uint16_t STATIC_SIZE = 4 + 8 + 8 + BincodeFixedBytes<8>::STATIC_SIZE + 8 + 8 + BincodeFixedBytes<8>::STATIC_SIZE; // spanSize + fileId1 + byteOffset1 + cookie1 + fileId2 + byteOffset2 + cookie2
 
-    MoveSpanEntry() { clear(); }
-    explicit MoveSpanEntry(uint32_t spanSize_, InodeId fileId1_, uint64_t byteOffset1_, BincodeFixedBytes<8>&& cookie1_, InodeId fileId2_, uint64_t byteOffset2_, BincodeFixedBytes<8>&& cookie2_) : spanSize(spanSize_), fileId1(fileId1_), byteOffset1(byteOffset1_), cookie1(std::move(cookie1_)), fileId2(fileId2_), byteOffset2(byteOffset2_), cookie2(std::move(cookie2_)) {}
-    MoveSpanEntry(const MoveSpanEntry&) = default;
-    MoveSpanEntry& operator=(const MoveSpanEntry&) = default;
-    MoveSpanEntry(MoveSpanEntry&&) = default;
-    MoveSpanEntry& operator=(MoveSpanEntry&&) = default;
+    MoveSpanDEPRECATEDEntry() { clear(); }
+    explicit MoveSpanDEPRECATEDEntry(uint32_t spanSize_, InodeId fileId1_, uint64_t byteOffset1_, BincodeFixedBytes<8>&& cookie1_, InodeId fileId2_, uint64_t byteOffset2_, BincodeFixedBytes<8>&& cookie2_) : spanSize(spanSize_), fileId1(fileId1_), byteOffset1(byteOffset1_), cookie1(std::move(cookie1_)), fileId2(fileId2_), byteOffset2(byteOffset2_), cookie2(std::move(cookie2_)) {}
+    MoveSpanDEPRECATEDEntry(const MoveSpanDEPRECATEDEntry&) = default;
+    MoveSpanDEPRECATEDEntry& operator=(const MoveSpanDEPRECATEDEntry&) = default;
+    MoveSpanDEPRECATEDEntry(MoveSpanDEPRECATEDEntry&&) = default;
+    MoveSpanDEPRECATEDEntry& operator=(MoveSpanDEPRECATEDEntry&&) = default;
     size_t packedSize() const {
         size_t _size = 0;
         _size += 4; // spanSize
@@ -8646,10 +8647,10 @@ struct MoveSpanEntry {
     void pack(BincodeBuf& buf) const;
     void unpack(BincodeBuf& buf);
     void clear();
-    bool operator==(const MoveSpanEntry&rhs) const;
+    bool operator==(const MoveSpanDEPRECATEDEntry&rhs) const;
 };
 
-std::ostream& operator<<(std::ostream& out, const MoveSpanEntry& x);
+std::ostream& operator<<(std::ostream& out, const MoveSpanDEPRECATEDEntry& x);
 
 struct SetTimeEntry {
     InodeId id;
@@ -8956,11 +8957,49 @@ struct ReplaceBlocksEntry {
 
 std::ostream& operator<<(std::ostream& out, const ReplaceBlocksEntry& x);
 
+struct MoveSpanEntry {
+    uint32_t spanSize;
+    InodeId fileId1;
+    uint64_t byteOffset1;
+    BincodeFixedBytes<8> cookie1;
+    InodeId fileId2;
+    uint64_t byteOffset2;
+    BincodeFixedBytes<8> cookie2;
+    TernTime destinationDeadlineTime;
+
+    static constexpr uint16_t STATIC_SIZE = 4 + 8 + 8 + BincodeFixedBytes<8>::STATIC_SIZE + 8 + 8 + BincodeFixedBytes<8>::STATIC_SIZE + 8; // spanSize + fileId1 + byteOffset1 + cookie1 + fileId2 + byteOffset2 + cookie2 + destinationDeadlineTime
+
+    MoveSpanEntry() { clear(); }
+    explicit MoveSpanEntry(uint32_t spanSize_, InodeId fileId1_, uint64_t byteOffset1_, BincodeFixedBytes<8>&& cookie1_, InodeId fileId2_, uint64_t byteOffset2_, BincodeFixedBytes<8>&& cookie2_, TernTime destinationDeadlineTime_) : spanSize(spanSize_), fileId1(fileId1_), byteOffset1(byteOffset1_), cookie1(std::move(cookie1_)), fileId2(fileId2_), byteOffset2(byteOffset2_), cookie2(std::move(cookie2_)), destinationDeadlineTime(destinationDeadlineTime_) {}
+    MoveSpanEntry(const MoveSpanEntry&) = default;
+    MoveSpanEntry& operator=(const MoveSpanEntry&) = default;
+    MoveSpanEntry(MoveSpanEntry&&) = default;
+    MoveSpanEntry& operator=(MoveSpanEntry&&) = default;
+    size_t packedSize() const {
+        size_t _size = 0;
+        _size += 4; // spanSize
+        _size += 8; // fileId1
+        _size += 8; // byteOffset1
+        _size += BincodeFixedBytes<8>::STATIC_SIZE; // cookie1
+        _size += 8; // fileId2
+        _size += 8; // byteOffset2
+        _size += BincodeFixedBytes<8>::STATIC_SIZE; // cookie2
+        _size += 8; // destinationDeadlineTime
+        return _size;
+    }
+    void pack(BincodeBuf& buf) const;
+    void unpack(BincodeBuf& buf);
+    void clear();
+    bool operator==(const MoveSpanEntry&rhs) const;
+};
+
+std::ostream& operator<<(std::ostream& out, const MoveSpanEntry& x);
+
 struct ShardLogEntryContainer {
 private:
-    static constexpr std::array<size_t,33> _staticSizes = {ConstructFileEntry::STATIC_SIZE, LinkFileEntry::STATIC_SIZE, SameDirectoryRenameEntry::STATIC_SIZE, SoftUnlinkFileEntry::STATIC_SIZE, CreateDirectoryInodeEntry::STATIC_SIZE, CreateLockedCurrentEdgeEntry::STATIC_SIZE, UnlockCurrentEdgeEntry::STATIC_SIZE, LockCurrentEdgeEntry::STATIC_SIZE, RemoveDirectoryOwnerEntry::STATIC_SIZE, RemoveInodeEntry::STATIC_SIZE, SetDirectoryOwnerEntry::STATIC_SIZE, SetDirectoryInfoEntry::STATIC_SIZE, RemoveNonOwnedEdgeEntry::STATIC_SIZE, ScrapTransientFileEntry::STATIC_SIZE, RemoveSpanInitiateEntry::STATIC_SIZE, AddSpanInitiateEntry::STATIC_SIZE, AddSpanCertifyEntry::STATIC_SIZE, AddInlineSpanEntry::STATIC_SIZE, MakeFileTransientDEPRECATEDEntry::STATIC_SIZE, RemoveSpanCertifyEntry::STATIC_SIZE, RemoveOwnedSnapshotFileEdgeEntry::STATIC_SIZE, SwapBlocksEntry::STATIC_SIZE, MoveSpanEntry::STATIC_SIZE, SetTimeEntry::STATIC_SIZE, RemoveZeroBlockServiceFilesEntry::STATIC_SIZE, SwapSpansEntry::STATIC_SIZE, SameDirectoryRenameSnapshotEntry::STATIC_SIZE, AddSpanAtLocationInitiateEntry::STATIC_SIZE, AddSpanLocationEntry::STATIC_SIZE, SameShardHardFileUnlinkEntry::STATIC_SIZE, MakeFileTransientEntry::STATIC_SIZE, HeartbeatEntry::STATIC_SIZE, ReplaceBlocksEntry::STATIC_SIZE};
+    static constexpr std::array<size_t,34> _staticSizes = {ConstructFileEntry::STATIC_SIZE, LinkFileEntry::STATIC_SIZE, SameDirectoryRenameEntry::STATIC_SIZE, SoftUnlinkFileEntry::STATIC_SIZE, CreateDirectoryInodeEntry::STATIC_SIZE, CreateLockedCurrentEdgeEntry::STATIC_SIZE, UnlockCurrentEdgeEntry::STATIC_SIZE, LockCurrentEdgeEntry::STATIC_SIZE, RemoveDirectoryOwnerEntry::STATIC_SIZE, RemoveInodeEntry::STATIC_SIZE, SetDirectoryOwnerEntry::STATIC_SIZE, SetDirectoryInfoEntry::STATIC_SIZE, RemoveNonOwnedEdgeEntry::STATIC_SIZE, ScrapTransientFileEntry::STATIC_SIZE, RemoveSpanInitiateEntry::STATIC_SIZE, AddSpanInitiateEntry::STATIC_SIZE, AddSpanCertifyEntry::STATIC_SIZE, AddInlineSpanEntry::STATIC_SIZE, MakeFileTransientDEPRECATEDEntry::STATIC_SIZE, RemoveSpanCertifyEntry::STATIC_SIZE, RemoveOwnedSnapshotFileEdgeEntry::STATIC_SIZE, SwapBlocksEntry::STATIC_SIZE, MoveSpanDEPRECATEDEntry::STATIC_SIZE, SetTimeEntry::STATIC_SIZE, RemoveZeroBlockServiceFilesEntry::STATIC_SIZE, SwapSpansEntry::STATIC_SIZE, SameDirectoryRenameSnapshotEntry::STATIC_SIZE, AddSpanAtLocationInitiateEntry::STATIC_SIZE, AddSpanLocationEntry::STATIC_SIZE, SameShardHardFileUnlinkEntry::STATIC_SIZE, MakeFileTransientEntry::STATIC_SIZE, HeartbeatEntry::STATIC_SIZE, ReplaceBlocksEntry::STATIC_SIZE, MoveSpanEntry::STATIC_SIZE};
     ShardLogEntryKind _kind = ShardLogEntryKind::EMPTY;
-    std::variant<ConstructFileEntry, LinkFileEntry, SameDirectoryRenameEntry, SoftUnlinkFileEntry, CreateDirectoryInodeEntry, CreateLockedCurrentEdgeEntry, UnlockCurrentEdgeEntry, LockCurrentEdgeEntry, RemoveDirectoryOwnerEntry, RemoveInodeEntry, SetDirectoryOwnerEntry, SetDirectoryInfoEntry, RemoveNonOwnedEdgeEntry, ScrapTransientFileEntry, RemoveSpanInitiateEntry, AddSpanInitiateEntry, AddSpanCertifyEntry, AddInlineSpanEntry, MakeFileTransientDEPRECATEDEntry, RemoveSpanCertifyEntry, RemoveOwnedSnapshotFileEdgeEntry, SwapBlocksEntry, MoveSpanEntry, SetTimeEntry, RemoveZeroBlockServiceFilesEntry, SwapSpansEntry, SameDirectoryRenameSnapshotEntry, AddSpanAtLocationInitiateEntry, AddSpanLocationEntry, SameShardHardFileUnlinkEntry, MakeFileTransientEntry, HeartbeatEntry, ReplaceBlocksEntry> _data;
+    std::variant<ConstructFileEntry, LinkFileEntry, SameDirectoryRenameEntry, SoftUnlinkFileEntry, CreateDirectoryInodeEntry, CreateLockedCurrentEdgeEntry, UnlockCurrentEdgeEntry, LockCurrentEdgeEntry, RemoveDirectoryOwnerEntry, RemoveInodeEntry, SetDirectoryOwnerEntry, SetDirectoryInfoEntry, RemoveNonOwnedEdgeEntry, ScrapTransientFileEntry, RemoveSpanInitiateEntry, AddSpanInitiateEntry, AddSpanCertifyEntry, AddInlineSpanEntry, MakeFileTransientDEPRECATEDEntry, RemoveSpanCertifyEntry, RemoveOwnedSnapshotFileEdgeEntry, SwapBlocksEntry, MoveSpanDEPRECATEDEntry, SetTimeEntry, RemoveZeroBlockServiceFilesEntry, SwapSpansEntry, SameDirectoryRenameSnapshotEntry, AddSpanAtLocationInitiateEntry, AddSpanLocationEntry, SameShardHardFileUnlinkEntry, MakeFileTransientEntry, HeartbeatEntry, ReplaceBlocksEntry, MoveSpanEntry> _data;
 public:
     ShardLogEntryContainer();
     ShardLogEntryContainer(const ShardLogEntryContainer& other);
@@ -9014,8 +9053,8 @@ public:
     RemoveOwnedSnapshotFileEdgeEntry& setRemoveOwnedSnapshotFileEdge();
     const SwapBlocksEntry& getSwapBlocks() const;
     SwapBlocksEntry& setSwapBlocks();
-    const MoveSpanEntry& getMoveSpan() const;
-    MoveSpanEntry& setMoveSpan();
+    const MoveSpanDEPRECATEDEntry& getMoveSpanDEPRECATED() const;
+    MoveSpanDEPRECATEDEntry& setMoveSpanDEPRECATED();
     const SetTimeEntry& getSetTime() const;
     SetTimeEntry& setSetTime();
     const RemoveZeroBlockServiceFilesEntry& getRemoveZeroBlockServiceFiles() const;
@@ -9036,6 +9075,8 @@ public:
     HeartbeatEntry& setHeartbeat();
     const ReplaceBlocksEntry& getReplaceBlocks() const;
     ReplaceBlocksEntry& setReplaceBlocks();
+    const MoveSpanEntry& getMoveSpan() const;
+    MoveSpanEntry& setMoveSpan();
 
     void clear() { _kind = ShardLogEntryKind::EMPTY; };
 

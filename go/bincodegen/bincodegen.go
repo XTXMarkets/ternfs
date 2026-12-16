@@ -1547,7 +1547,7 @@ func generateCpp(errors []string, shardReqResps []reqRespType, cdcReqResps []req
 			reflect.TypeOf(msgs.RemoveSpanCertifyEntry{}),
 			reflect.TypeOf(msgs.RemoveOwnedSnapshotFileEdgeEntry{}),
 			reflect.TypeOf(msgs.SwapBlocksEntry{}),
-			reflect.TypeOf(msgs.MoveSpanEntry{}),
+			reflect.TypeOf(msgs.MoveSpanDEPRECATEDEntry{}),
 			reflect.TypeOf(msgs.SetTimeEntry{}),
 			reflect.TypeOf(msgs.RemoveZeroBlockServiceFilesEntry{}),
 			reflect.TypeOf(msgs.SwapSpansEntry{}),
@@ -1558,6 +1558,7 @@ func generateCpp(errors []string, shardReqResps []reqRespType, cdcReqResps []req
 			reflect.TypeOf(msgs.MakeFileTransientEntry{}),
 			reflect.TypeOf(msgs.HeartbeatEntry{}),
 			reflect.TypeOf(msgs.ReplaceBlocksEntry{}),
+			reflect.TypeOf(msgs.MoveSpanEntry{}),
 		},
 	)
 

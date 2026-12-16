@@ -1776,7 +1776,7 @@ struct ShardDBImpl {
         return TernError::NO_ERROR;
     }
 
-    TernError _prepareMoveSpan(TernTime time, const MoveSpanReq& req, MoveSpanEntry& entry) {
+    TernError _prepareMoveSpan(TernTime time, const MoveSpanReq& req, MoveSpanDEPRECATEDEntry& entry) {
         if (req.fileId1.type() == InodeType::DIRECTORY || req.fileId2.type() == InodeType::DIRECTORY) {
             return TernError::TYPE_IS_DIRECTORY;
         }
@@ -1927,7 +1927,7 @@ struct ShardDBImpl {
             err = _prepareReplaceBlocks(time, req.getReplaceBlocks(), logEntryBody.setReplaceBlocks());
             break;
         case ShardMessageKind::MOVE_SPAN:
-            err = _prepareMoveSpan(time, req.getMoveSpan(), logEntryBody.setMoveSpan());
+            err = _prepareMoveSpan(time, req.getMoveSpan(), logEntryBody.setMoveSpanDEPRECATED());
             break;
         case ShardMessageKind::SET_TIME:
             err = _prepareSetTime(time, req.getSetTime(), logEntryBody.setSetTime());
@@ -3842,6 +3842,7 @@ struct ShardDBImpl {
         }
         transientFile2().setFileSize(transientFile2().fileSize() + span().spanSize());
         transientFile2().setLastSpanState(SpanState::DIRTY);
+        transientFile2().setDeadline(std::min(transientFile2().deadline(), entry.destinationDeadlineTime));
         {
             auto k = InodeIdKey::Static(entry.fileId2);
             ROCKS_DB_CHECKED(batch.Put(_transientCf, k.toSlice(), transientFile2.toSlice()));
@@ -4130,6 +4131,22 @@ struct ShardDBImpl {
         case ShardLogEntryKind::SWAP_SPANS:
             err = _applySwapSpans(time, batch, logEntryBody.getSwapSpans(), resp.setSwapSpans());
             break;
+        case ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED:
+            {
+                const auto& entryDEPRECATED = logEntryBody.getMoveSpanDEPRECATED();
+                MoveSpanEntry entry;
+                entry.spanSize = entryDEPRECATED.spanSize;
+                entry.fileId1 = entryDEPRECATED.fileId1;
+                entry.byteOffset1 = entryDEPRECATED.byteOffset1;
+                entry.cookie1 = entryDEPRECATED.cookie1;
+                entry.fileId2 = entryDEPRECATED.fileId2;
+                entry.byteOffset2 = entryDEPRECATED.byteOffset2;
+                entry.cookie2 = entryDEPRECATED.cookie2;
+                // these entries leave the destination's deadline alone
+                entry.destinationDeadlineTime = TernTime(std::numeric_limits<uint64_t>::max());
+                err = _applyMoveSpan(time, batch, entry, resp.setMoveSpan());
+                break;
+            }
         case ShardLogEntryKind::MOVE_SPAN:
             err = _applyMoveSpan(time, batch, logEntryBody.getMoveSpan(), resp.setMoveSpan());
             break;

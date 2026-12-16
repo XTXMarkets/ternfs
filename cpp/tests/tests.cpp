@@ -1155,6 +1155,16 @@ struct ReplaceBlocksTest {
         return resp->getStatTransientFile().size;
     }
 
+    TernTime deadline(InodeId id) {
+        req->setVisitTransientFiles().beginId = id;
+        db->read(*req, *resp);
+        REQUIRE(resp->kind() == ShardMessageKind::VISIT_TRANSIENT_FILES);
+        const auto& files = resp->getVisitTransientFiles().files.els;
+        REQUIRE(!files.empty());
+        REQUIRE(files[0].id == id);
+        return files[0].deadlineTime;
+    }
+
     // The files' blocks, the scratch file's size, and which files each block
     // service holds
     auto state(const std::vector<File>& files) {
@@ -1414,6 +1424,53 @@ TEST_CASE("replace blocks in transient files") {
         f.apply();
         CHECK(f.resp->getRemoveSpanInitiate().byteOffset == ReplaceBlocksTest::BLOCK_SIZE);
         CHECK(f.replace({f.item(file, 1, 1, f.addScratch(4))}) == TernError::SPAN_NOT_FOUND);
+    }
+}
+
+TEST_CASE("move span entries and the destination's deadline") {
+    ReplaceBlocksTest f;
+    // A writer gives up on its dirty last span and moves it out of the way.
+    auto file = f.makeFile(1, false, false);
+    auto holder = f.construct();
+    auto before = f.deadline(holder.id);
+    auto& move = f.req->setMoveSpan();
+    move.spanSize = ReplaceBlocksTest::BLOCK_SIZE;
+    move.fileId1 = file.id;
+    move.byteOffset1 = 0;
+    move.cookie1 = file.cookie;
+    move.fileId2 = holder.id;
+    move.byteOffset2 = 0;
+    move.cookie2 = holder.cookie;
+    NO_TERN_ERROR(f.prepare());
+    REQUIRE(f.entry->body.kind() == ShardLogEntryKind::MOVE_SPAN_DE_PR_EC_AT_ED);
+    // the same move as an entry that carries the destination's deadline
+    auto withDeadline = [&](TernTime deadline) {
+        const auto& old = f.entry->body.getMoveSpanDEPRECATED();
+        ShardLogEntry entry;
+        entry.time = f.entry->time;
+        auto& moveEntry = entry.body.setMoveSpan();
+        moveEntry.spanSize = old.spanSize;
+        moveEntry.fileId1 = old.fileId1;
+        moveEntry.byteOffset1 = old.byteOffset1;
+        moveEntry.cookie1 = old.cookie1;
+        moveEntry.fileId2 = old.fileId2;
+        moveEntry.byteOffset2 = old.byteOffset2;
+        moveEntry.cookie2 = old.cookie2;
+        moveEntry.destinationDeadlineTime = deadline;
+        return entry;
+    };
+    SUBCASE("the deprecated entry leaves the deadline alone") {
+        NO_TERN_ERROR(f.applyEntry(*f.entry));
+        CHECK(f.deadline(holder.id) == before);
+    }
+    SUBCASE("the entry moves the deadline earlier") {
+        auto deadline = f.entry->time + 10_mins;
+        NO_TERN_ERROR(f.applyEntry(withDeadline(deadline)));
+        CHECK(f.deadline(holder.id) == deadline);
+    }
+    SUBCASE("but never later") {
+        NO_TERN_ERROR(f.applyEntry(withDeadline(before + 1_hours)));
+        CHECK(f.deadline(holder.id) == before);
     }
 }
 
