@@ -24,6 +24,7 @@ const finishHydrationWorkers = 4
 // dirty identifies authoritative local bytes and hydrated identifies clean
 // base bytes which have already been cached locally.
 type LocalFile struct {
+	errs            *ioErrors
 	mu              sync.Mutex
 	f               *os.File
 	size            uint64
@@ -183,6 +184,7 @@ func (sf *LocalFile) Retire(clientID uint64, stateID nfs4.StateID) error {
 		return nil
 	}
 	if err := sf.f.Sync(); err != nil {
+		sf.errs.record(IOErrorSync, sf.f.Name(), err)
 		return err
 	}
 	previous := sf.meta
@@ -204,6 +206,7 @@ func (sf *LocalFile) saveMetaLocked() error {
 	meta.Candidate = sf.candidate
 	meta.Version = MetaVersion
 	if err := SaveMeta(sf.metaPath, meta); err != nil {
+		sf.errs.record(IOErrorMetadata, sf.metaPath, err)
 		return err
 	}
 	// Only a successfully persisted checkpoint can suppress a later retry.
@@ -237,6 +240,7 @@ func (sf *LocalFile) updateMetaLocked(meta Meta) error {
 	previous := sf.meta
 	meta.Candidate, previous.Candidate = sf.candidate, sf.candidate
 	if err := SaveMeta(sf.metaPath, meta); err != nil {
+		sf.errs.record(IOErrorMetadata, sf.metaPath, err)
 		// A directory sync can fail after the replacement was installed.
 		restoreErr := SaveMeta(sf.metaPath, previous)
 		sf.checkpointDirty = restoreErr != nil
@@ -264,6 +268,7 @@ func (sf *LocalFile) bind(
 	if oldMeta.Retired {
 		f, err := os.OpenFile(sf.f.Name(), os.O_RDWR, 0600)
 		if err != nil {
+			sf.errs.record(IOErrorOpen, sf.f.Name(), err)
 			return err
 		}
 		sf.f = f
@@ -291,6 +296,7 @@ func (sf *LocalFile) SetSize(size uint64) error {
 		return nil
 	}
 	if err := sf.f.Truncate(int64(size)); err != nil {
+		sf.errs.record(IOErrorWrite, sf.f.Name(), err)
 		return err
 	}
 	sf.size = size
@@ -324,11 +330,13 @@ func (sf *LocalFile) Write(offset uint64, data []byte) error {
 	}
 	if end > sf.size {
 		if err := sf.f.Truncate(int64(end)); err != nil {
+			sf.errs.record(IOErrorWrite, sf.f.Name(), err)
 			return err
 		}
 		sf.size = end
 	}
 	if _, err := sf.f.WriteAt(data, int64(offset)); err != nil {
+		sf.errs.record(IOErrorWrite, sf.f.Name(), err)
 		return err
 	}
 	sf.dataVersion++
@@ -366,6 +374,7 @@ func (sf *LocalFile) Read(
 		eof := offset+uint64(n) >= sf.size
 		sf.mu.Unlock()
 		if err != nil && err != io.EOF {
+			sf.errs.record(IOErrorRead, sf.f.Name(), err)
 			return n, false, err
 		}
 		return n, eof, nil
@@ -448,6 +457,7 @@ func (sf *LocalFile) readLocalLocked(offset uint64, dest []byte) error {
 	}
 	n, err := sf.f.ReadAt(dest, int64(offset))
 	if err != nil && err != io.EOF {
+		sf.errs.record(IOErrorRead, sf.f.Name(), err)
 		return err
 	}
 	if n != len(dest) {
@@ -477,6 +487,7 @@ func (sf *LocalFile) cacheLocked(offset uint64, data []byte) error {
 	for _, clean := range sf.dirty.Gaps(offset, end) {
 		part := data[clean.Start-offset : clean.End-offset]
 		if _, err := sf.f.WriteAt(part, int64(clean.Start)); err != nil {
+			sf.errs.record(IOErrorWrite, sf.f.Name(), err)
 			return err
 		}
 		sf.hydrated.Add(clean.Start, clean.End)
@@ -643,6 +654,7 @@ func (sf *LocalFile) Sync() error {
 
 func (sf *LocalFile) syncLocked() error {
 	if err := sf.f.Sync(); err != nil {
+		sf.errs.record(IOErrorSync, sf.f.Name(), err)
 		return err
 	}
 	if !sf.checkpointChangedLocked() {
