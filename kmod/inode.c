@@ -409,6 +409,7 @@ static struct ternfs_inode* ternfs_create_internal(struct inode* parent, int ity
     enode->file.cookie = cookie;
     atomic_set(&enode->file.transient_err, 0);
     enode->file.writing_span = NULL;
+    enode->file.sealed = false;
     sema_init(&enode->file.flushing_span_sema, 1); // 1 = free to flush
     enode->file.owner = owner;
     enode->file.mm = mm;

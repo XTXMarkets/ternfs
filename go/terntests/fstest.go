@@ -487,6 +487,13 @@ func (c *posixFsTestHarness) createFile(
 		}
 	}
 	if c.useTmpfileLink {
+		// fsync persists and seals the tmpfile; linkat must still work after it
+		if rand.Uint64()%2 == 0 {
+			if err := f.Sync(); err != nil {
+				f.Close()
+				panic(fmt.Errorf("fsync tmpfile for %v: %w", fileFullPath, err))
+			}
+		}
 		// linkat via /proc/self/fd to give the tmpfile a name
 		procPath := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
 		if err := unix.Linkat(unix.AT_FDCWD, procPath, unix.AT_FDCWD, fileFullPath, unix.AT_SYMLINK_FOLLOW); err != nil {

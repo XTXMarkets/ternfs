@@ -44,6 +44,8 @@ struct ternfs_inode_file {
     atomic_t transient_err;
     // Span we're currently writing to. Might be NULL.
     struct ternfs_transient_span* writing_span;
+    // Set by fsync on an O_TMPFILE: data is persisted, no more writes.
+    bool sealed;
     // Whether we're currently flushing a span (block write + add span certify)
     struct semaphore flushing_span_sema;
     // We use this to track where we should close the file from.

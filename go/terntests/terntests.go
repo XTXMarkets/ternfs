@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/client"
@@ -552,6 +553,20 @@ func (r *RunTests) run(
 			if _, err := f.Write(contents); err != nil {
 				f.Close()
 				panic(err)
+			}
+
+			// fsync persists and seals: no writes after it, linkat still works
+			if err := f.Sync(); err != nil {
+				f.Close()
+				panic(fmt.Errorf("fsync: %w", err))
+			}
+			if _, err := f.Write([]byte("x")); !errors.Is(err, unix.EROFS) {
+				f.Close()
+				panic(fmt.Errorf("write after fsync: expected EROFS, got %v", err))
+			}
+			if err := f.Sync(); err != nil {
+				f.Close()
+				panic(fmt.Errorf("second fsync: %w", err))
 			}
 
 			// link via /proc/self/fd
