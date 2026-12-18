@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	"os"
@@ -63,7 +64,12 @@ func rsyncTest(
 	rsyncCmd.Stdout = l.Sink(log.INFO)
 	rsyncCmd.Stderr = l.Sink(log.INFO)
 	if err := rsyncCmd.Run(); err != nil {
-		panic(err)
+		// The mount refuses chmod, which rsync >= 3.2.8 reports as a partial
+		// transfer (23). The diff below still checks the data.
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 23 {
+			panic(err)
+		}
 	}
 	// diff directories
 	diffCmd := exec.Command("diff", "-rq", tmpDir1, mountPoint)
