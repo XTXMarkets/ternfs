@@ -547,6 +547,56 @@ struct TempShardDB {
         ALWAYS_ASSERT((int)((resp).kind()) != 0, #expr ", unexpected error %s", (resp).getError()); \
     } while(false)
 
+static std::string i64Value(int64_t v) {
+    std::string s(I64Value::MAX_SIZE, 0);
+    ExternalValue<I64Value>(s)().setI64(v);
+    return s;
+}
+
+TEST_CASE("compaction drops zero blockServicesToFiles counts") {
+    TempShardDB db(LogLevel::LOG_ERROR, ShardId(0));
+    auto* rdb = db.sharedDB->db();
+    auto* cf = db.sharedDB->getCF("blockServicesToFiles");
+    rocksdb::WriteOptions wo;
+    ROCKS_DB_CHECKED(rdb->Merge(wo, cf, "zero", i64Value(1)));
+    ROCKS_DB_CHECKED(rdb->Merge(wo, cf, "one", i64Value(1)));
+    ROCKS_DB_CHECKED(rdb->Flush({}, cf));
+    ROCKS_DB_CHECKED(rdb->Merge(wo, cf, "zero", i64Value(-1)));
+    ROCKS_DB_CHECKED(rdb->Flush({}, cf));
+    // The first compaction folds the operands into a zero value, the second filters it.
+    for (int i = 0; i < 2; i++) {
+        rocksdb::CompactRangeOptions co;
+        co.bottommost_level_compaction = rocksdb::BottommostLevelCompaction::kForce;
+        ROCKS_DB_CHECKED(rdb->CompactRange(co, cf, nullptr, nullptr));
+    }
+    std::string v;
+    CHECK(rdb->Get({}, cf, "zero", &v).IsNotFound());
+    ROCKS_DB_CHECKED(rdb->Get({}, cf, "one", &v));
+    CHECK(ExternalValue<I64Value>::FromSlice(v)().i64() == 1);
+    CHECK(rdb->GetOptions(cf).periodic_compaction_seconds == 0);
+}
+
+TEST_CASE("periodic compaction reaches every column family") {
+    std::string dir("temp-shard-db.XXXXXX");
+    REQUIRE(mkdtemp(dir.data()) != nullptr);
+    Logger logger(LogLevel::LOG_ERROR, STDERR_FILENO, false, false);
+    std::shared_ptr<XmonAgent> xmon;
+    {
+        SharedRocksDB sharedDB(logger, xmon, dir + "/db", dir + "/db-statistics.txt");
+        sharedDB.registerCFDescriptors(ShardDB::getColumnFamilyDescriptors());
+        rocksdb::Options options;
+        options.create_if_missing = true;
+        options.create_missing_column_families = true;
+        options.periodic_compaction_seconds = 3600;
+        sharedDB.open(options);
+        for (const auto& cf : ShardDB::getColumnFamilyDescriptors()) {
+            CHECK(sharedDB.db()->GetOptions(sharedDB.getCF(cf.name)).periodic_compaction_seconds == 3600);
+        }
+        sharedDB.close();
+    }
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("touch file") {
     TempShardDB db(LogLevel::LOG_ERROR, ShardId(0));
 

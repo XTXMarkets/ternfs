@@ -38,6 +38,14 @@ SharedRocksDB::~SharedRocksDB() {
     close();
 }
 
+// periodic_compaction_seconds is per CF; Options only reaches the default CF.
+static void applyCFOptions(const rocksdb::Options& options, std::vector<rocksdb::ColumnFamilyDescriptor>& cfDescriptors) {
+    if (options.periodic_compaction_seconds == rocksdb::Options().periodic_compaction_seconds) { return; }
+    for (auto& cf : cfDescriptors) {
+        cf.options.periodic_compaction_seconds = options.periodic_compaction_seconds;
+    }
+}
+
 void SharedRocksDB::open(rocksdb::Options options) {
     std::unique_lock<std::shared_mutex> _(_stateMutex);
     ALWAYS_ASSERT(_db.get() == nullptr);
@@ -46,6 +54,7 @@ void SharedRocksDB::open(rocksdb::Options options) {
     options.statistics = _dbStatistics;
 
 
+    applyCFOptions(options, _cfDescriptors);
     std::vector<rocksdb::ColumnFamilyHandle*> cfHandles;
     cfHandles.reserve(_cfDescriptors.size());
     rocksdb::DB* db;
@@ -72,6 +81,7 @@ void SharedRocksDB::openTransactionDB(rocksdb::Options options) {
     _dbStatistics = rocksdb::CreateDBStatistics();
     options.statistics = _dbStatistics;
 
+    applyCFOptions(options, _cfDescriptors);
     std::vector<rocksdb::ColumnFamilyHandle*> cfHandles;
     cfHandles.reserve(_cfDescriptors.size());
     rocksdb::OptimisticTransactionDB* db;

@@ -2705,6 +2705,7 @@ void runShard(ShardOptions& options) {
     rocksDBOptions.max_total_wal_size = options.rocksdbMaxTotalWalSize;
     rocksDBOptions.max_log_file_size = options.rocksdbMaxLogFileSize;
     rocksDBOptions.keep_log_file_num = options.rocksdbKeepLogFileNum;
+    rocksDBOptions.periodic_compaction_seconds = options.logsDBOptions.rocksdbPeriodicCompaction.ns / 1'000'000'000;
     sharedDB.open(rocksDBOptions);
 
     BlockServicesCacheDB blockServicesCache(logger, xmon, sharedDB, options.blockServiceWritableDelay,

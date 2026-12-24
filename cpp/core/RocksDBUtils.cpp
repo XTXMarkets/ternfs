@@ -61,7 +61,10 @@ void rocksDBMetrics(Env& env, rocksdb::DB* db, const rocksdb::Statistics& statis
     // properties
     for (const auto& [prop, name]: rocksDBIntStats) {
         uint64_t v;
-        ALWAYS_ASSERT(db->GetIntProperty(prop, &v));
+        // Block caches may be shared between CFs, summing would double count.
+        bool perCF = prop.rfind("rocksdb.block-cache-", 0) != 0;
+        ALWAYS_ASSERT(perCF ? db->GetAggregatedIntProperty(prop, &v) : db->GetIntProperty(prop, &v));
+        stats.emplace(name, v);
     }
     // statistics
     std::map<std::string, uint64_t> tickers;

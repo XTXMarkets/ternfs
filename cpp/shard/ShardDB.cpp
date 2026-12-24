@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <rocksdb/compaction_filter.h>
 #include <rocksdb/db.h>
 #include <rocksdb/options.h>
 #include <rocksdb/snapshot.h>
@@ -146,16 +147,33 @@ static void fillMaxNameChars() {
 }
 static BincodeBytes maxName(maxNameChars, 255);
 
+namespace {
+// A missing blockServicesToFiles entry reads the same as a zero count, so
+// compaction can drop zeros instead of waiting for RemoveZeroBlockServiceFiles.
+// Merge operands are kept: a zero operand still has to cancel older values.
+struct ZeroBlockServiceFilesFilter : rocksdb::CompactionFilter {
+    bool Filter(int, const rocksdb::Slice&, const rocksdb::Slice& value, std::string*, bool*) const override {
+        return ExternalValue<I64Value>::FromSlice(value)().i64() == 0;
+    }
+    const char* Name() const override { return "ZeroBlockServiceFilesFilter"; }
+};
+const ZeroBlockServiceFilesFilter zeroBlockServiceFilesFilter;
+}
+
 std::vector<rocksdb::ColumnFamilyDescriptor> ShardDB::getColumnFamilyDescriptors() {
     // TODO actually figure out the best strategy for each family, including the default
     // one.
-    rocksdb::ColumnFamilyOptions blockServicesToFilesOptions;
-    blockServicesToFilesOptions.merge_operator = CreateInt64AddOperator();
-
     // Delete-heavy CFs iterated on the read path: piled-up tombstones cpu-starve reads.
     rocksdb::ColumnFamilyOptions tombstoneCompactOptions;
     tombstoneCompactOptions.table_properties_collector_factories.emplace_back(
         rocksdb::NewCompactOnDeletionCollectorFactory(/*sliding_window_size=*/10000, /*deletion_trigger=*/5000));
+
+    rocksdb::ColumnFamilyOptions blockServicesToFilesOptions = tombstoneCompactOptions;
+    blockServicesToFilesOptions.merge_operator = CreateInt64AddOperator();
+    blockServicesToFilesOptions.compaction_filter = &zeroBlockServiceFilesFilter;
+    // RocksDB turns on 30-day periodic compaction for CFs with a compaction filter;
+    // that would rewrite the whole CF at rollout. Only -rocksdb-periodic-compaction enables it.
+    blockServicesToFilesOptions.periodic_compaction_seconds = 0;
 
     return std::vector<rocksdb::ColumnFamilyDescriptor> {
             {rocksdb::kDefaultColumnFamilyName, {}},

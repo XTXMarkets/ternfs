@@ -1245,6 +1245,7 @@ void runCDC(CDCOptions& options) {
     // In the shards we set this given that 1000*256 = 256k, doing it here also
     // for symmetry although it's probably not needed.
     dbOptions.max_open_files = 1000;
+    dbOptions.periodic_compaction_seconds = options.logsDBOptions.rocksdbPeriodicCompaction.ns / 1'000'000'000;
     sharedDb.openTransactionDB(dbOptions);
 
     CDCDB db(logger, xmon, sharedDb);

@@ -307,6 +307,8 @@ struct LogsDBOptions {
     bool initialStart = false;
     ReplicaId replicaId = ReplicaId::invalid();
     uint8_t location = 0;
+    // 0 = off. Applied to every column family of the server's RocksDB.
+    Duration rocksdbPeriodicCompaction = 0;
 };
 
 static inline bool parseLogsDBOptions(CommandLineArgs& args, LogsDBOptions& options) {
@@ -343,6 +345,14 @@ static inline bool parseLogsDBOptions(CommandLineArgs& args, LogsDBOptions& opti
         options.initialStart = true;
         return true;
     }
+    if (arg == "-rocksdb-periodic-compaction") {
+        options.rocksdbPeriodicCompaction = parseDuration(args.next());
+        if (options.rocksdbPeriodicCompaction.ns < 0) {
+            fprintf(stderr, "-rocksdb-periodic-compaction must not be negative\n");
+            args.dieWithUsage();
+        }
+        return true;
+    }
     return false;
 }
 
@@ -363,6 +373,8 @@ static inline void printLogsDBOptionsUsage() {
     fprintf(stderr, "    	Which replica are we running as [0-4]\n");
     fprintf(stderr, " -location\n");
     fprintf(stderr, "    	Which location we are running as [0-255]. Default is 0\n");
+    fprintf(stderr, " -rocksdb-periodic-compaction\n");
+    fprintf(stderr, "    	Recompact RocksDB files older than this (e.g. 168h). Default is 0 (off)\n");
 }
 
 static inline bool validateLogsDBOptions(const LogsDBOptions& options) {
