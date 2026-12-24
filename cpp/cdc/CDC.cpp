@@ -1251,7 +1251,7 @@ void runCDC(CDCOptions& options) {
     LogsDB logsDB(logger, xmon, sharedDb, options.logsDBOptions.replicaId, db.lastAppliedLogEntry(), options.logsDBOptions.noReplication, !options.logsDBOptions.leaderElection, options.logsDBOptions.avoidBeingLeader);
     CDCShared shared(
         sharedDb, db, logsDB,
-        std::array<UDPSocketPair, 2>({UDPSocketPair(env, options.serverOptions.addrs), UDPSocketPair(env, options.cdcToShardAddress)}),
+        std::array<UDPSocketPair, 2>({UDPSocketPair(env, options.serverOptions.addrs, options.serverOptions.udpRecvBufferSize), UDPSocketPair(env, options.cdcToShardAddress, options.serverOptions.udpRecvBufferSize)}),
         logger, xmon, options.registryClientOptions
     );
 

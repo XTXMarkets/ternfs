@@ -47,7 +47,7 @@ public:
         _maxConnections(options.maxConnections),
         _connectionIdleTimeout(options.connectionIdleTimeout),
         _env(env),
-        _socks({UDPSocketPair(_env, _options.addrs)}),
+        _socks({UDPSocketPair(_env, _options.addrs, _options.udpRecvBufferSize)}),
         _boundAddresses(_socks[0].addr()),
         _lastRequestId(1),
         _sender(UDPSenderConfig{.maxMsgSize = MAX_UDP_MTU}),
