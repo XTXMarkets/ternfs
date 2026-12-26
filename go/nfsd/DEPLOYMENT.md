@@ -416,7 +416,13 @@ Counters are cumulative from process start. Latency histograms have a
 | `eggsfs_nfsd_state_opens`, `_aliases` | | Live open stateids and publication aliases (gauges). |
 | `eggsfs_nfsd_state_publishes` | | Files published by CLOSE or OPEN_DOWNGRADE. |
 | `eggsfs_nfsd_state_publish_delays` | | CLOSEs and OPEN_DOWNGRADEs answered `NFS4ERR_DELAY`, mostly because the backend did not answer a step of the publication. The client retries them. |
+| `eggsfs_nfsd_state_publish_failures` | | CLOSEs whose publication failed. The client gets an error and its writes are not published. |
+| `eggsfs_nfsd_state_unknown_outcomes` | | REMOVEs and RENAMEs whose backend outcome could not be established. Each fails the open writers of the files it touched, which get `NFS4ERR_IO`. |
+| `eggsfs_nfsd_unmapped_errors_count` | `reason` | Errors no NFS status describes, answered `NFS4ERR_IO`. `reason` is the TernFS error name, such as `TIMEOUT` or `INTERNAL_ERROR`, the errno of a local system call, such as `EIO`, `deadline`, or `other`. |
 | `eggsfs_nfsd_staging_files`, `_bytes`, `_retired`, `_unlinked`, `_busy`, `_hydrations_in_flight` | | The staging store (gauges). A file busy with disk I/O counts in `files` and `busy` only, so `bytes`, `retired` and `unlinked` are lower bounds while `busy` is above zero. `bytes` includes UNSTABLE writes not yet committed. |
+| `eggsfs_nfsd_staging_failed` | | Failed stagings kept as tombstones until restart (gauge). Their writers and readers get `NFS4ERR_IO`. |
+| `eggsfs_nfsd_staging_quarantined` | | Stagings failed and moved into quarantine. |
+| `eggsfs_nfsd_staging_errors_count` | `kind` | Failed disk operations on the staging directory: `open`, `write`, `read`, `sync`, `metadata` (sidecar saves) and `quarantine`. Any of them is a disk or filesystem problem on the staging host. |
 | `eggsfs_nfsd_replay_records`, `_write_failures`, `_record_bytes`, `_intents` | | The persistent reply cache: slot and intent records written, record writes and session file creations that failed, reply bytes recorded, intents. |
 | `eggsfs_nfsd_replay_session_files` | | Sessions with a file on the staging disk (gauge). |
 | `eggsfs_nfsd_replay_sessions_restored`, `_served`, `_decided_applied`, `_undecidable` | | Sessions restored at startup; retransmissions after a restart answered from a restored reply, run again with their intent found applied, and undecidable (`NFS4ERR_DEADSESSION`). |
@@ -433,6 +439,13 @@ Two signals have mattered so far:
 
 `OP_CREATE_SESSION` while no client is mounting means a session was
 retired.
+
+## Alerts
+
+With `xmon` set, nfsd raises an alert when a client's writes fail: a
+failed staging disk operation, a failed publication, and a namespace change
+with an unknown outcome. Each kind raises at most one alert a minute; the
+next one says how many were suppressed. Without `xmon` they are logged.
 
 ## Diagnostics
 

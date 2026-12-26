@@ -20,6 +20,7 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/bufpool"
 	"github.com/XTXMarkets/ternfs/go/core/log"
 	"github.com/XTXMarkets/ternfs/go/msgs"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/alert"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/server"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/staging"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
@@ -56,6 +57,8 @@ func main() {
 		slogger.Error("creating staging store", "err", err)
 		os.Exit(1)
 	}
+	alerts := alert.NewLimiter(ternLogger, alert.DefaultInterval)
+	ss.SetAlerts(alerts)
 	slogger.Info("staging directory configured", "path", cfg.Staging)
 	if n := len(ss.Entries()); cfg.ReadOnly && n > 0 {
 		// A read-only server can never publish them.
@@ -97,6 +100,7 @@ func main() {
 		slogger.Info("read-only: every change to the filesystem is refused")
 	}
 	srv.NFSAddr = cfg.Addr
+	srv.Alerts = alerts
 	if cfg.StatusAddr != "" {
 		ln, err := net.Listen("tcp", cfg.StatusAddr)
 		if err != nil {
