@@ -120,10 +120,10 @@ func (t *Timings) P(target float64) time.Duration {
 	for _, bin := range bins {
 		totalCount += bin.Count
 	}
-	p := float64(0)
+	cumulative := uint64(0)
 	for _, bin := range bins {
-		p += float64(bin.Count) / float64(totalCount)
-		if p >= target {
+		cumulative += bin.Count
+		if float64(cumulative)/float64(totalCount) >= target {
 			return bin.UpperBound
 		}
 	}
