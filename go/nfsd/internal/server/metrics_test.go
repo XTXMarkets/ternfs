@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,9 +17,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/XTXMarkets/ternfs/go/msgs"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/alert"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/staging"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/testutil"
@@ -486,4 +490,107 @@ func TestMetricsStagingLiveSize(t *testing.T) {
 	sizes("after another UNSTABLE WRITE", 600, 400)
 	compound(func(w *nfs4.COMPOUND4argsWriter) { w.AppendArgarray_Commit() })
 	sizes("after COMMIT", 600, 600)
+}
+
+type recordedAlerts struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (r *recordedAlerts) RaiseAlert(format string, v ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.msgs = append(r.msgs, fmt.Sprintf(format, v...))
+}
+
+func (r *recordedAlerts) raised(prefix string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.msgs {
+		if strings.HasPrefix(m, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// A namespace change with an unknown outcome fails the writers it
+// captured: it is counted, alerts, and the failed staging shows as
+// quarantined and failed.
+func TestMetricsCountUnknownNamespaceOutcome(t *testing.T) {
+	f := newNamespaceFixture(t)
+	var alerts recordedAlerts
+	f.server.Alerts = alert.NewLimiter(&alerts, time.Minute)
+	f.server.fs = &namespaceFaultVFS{TernVFS: f.fs, err: errors.New("lost reply")}
+	if got := removeNamespaceFile(t, f, "source"); got != nfs4.NFS4ERR_IO {
+		t.Fatal(nfs4.Nfsstat4Name(got))
+	}
+	snap := f.server.MetricsSnapshot()
+	if snap.UnknownOutcomes != 1 || snap.StagingFailed != 1 || snap.StagingErrors.Quarantined != 1 {
+		t.Fatalf("unknown outcomes %d, failed %d, quarantined %d, want 1 each",
+			snap.UnknownOutcomes, snap.StagingFailed, snap.StagingErrors.Quarantined)
+	}
+	if !alerts.raised("namespace outcome unknown: OP_REMOVE") {
+		t.Fatalf("alerts %q", alerts.msgs)
+	}
+}
+
+// A failed publication at CLOSE is counted and alerts, and its backend
+// error, which no NFS status describes, is counted by reason.
+func TestMetricsCountPublicationFailure(t *testing.T) {
+	fs := &readerSourceVFS{TernVFS: vfs.NewLocalTernVFS(t.TempDir())}
+	store, err := staging.NewLocalStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(fs, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alerts recordedAlerts
+	srv.Alerts = alert.NewLimiter(&alerts, time.Minute)
+	addr, stop := serveTestServer(t, srv)
+	defer stop()
+	conn := dial(t, addr)
+	defer conn.Close()
+	xid := uint32(1)
+	clientID := setupClient(t, conn, &xid)
+	sid, fh := openCreateFile(t, conn, &xid, clientID, "a")
+	writeFileAt(t, conn, &xid, fh, sid, 0, []byte("A"))
+	fs.mu.Lock()
+	fs.failLink = "a"
+	fs.mu.Unlock()
+	if status := closeFileStatus(t, conn, &xid, fh, sid); status != nfs4.NFS4ERR_IO {
+		t.Fatalf("CLOSE %s, want NFS4ERR_IO", nfs4.Nfsstat4Name(status))
+	}
+	snap := srv.MetricsSnapshot()
+	if snap.PublishFailures != 1 {
+		t.Fatalf("publish failures %d, want 1", snap.PublishFailures)
+	}
+	if want := []ReasonCount{{Reason: "other", Count: 1}}; !reflect.DeepEqual(snap.Unmapped, want) {
+		t.Fatalf("unmapped %+v, want %+v", snap.Unmapped, want)
+	}
+	if !alerts.raised(`publication failed: CLOSE of "a"`) {
+		t.Fatalf("alerts %q", alerts.msgs)
+	}
+}
+
+// Unmapped errors are counted under a fixed set of names, so a reason can
+// never be an unbounded or invalid metrics tag.
+func TestUnmappedReason(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{msgs.INTERNAL_ERROR, "INTERNAL_ERROR"},
+		{fmt.Errorf("lookup: %w", msgs.TIMEOUT), "TIMEOUT"},
+		{msgs.TernError(250), "other"},
+		{&os.PathError{Op: "write", Path: "/staging/x", Err: syscall.EIO}, "EIO"},
+		{fmt.Errorf("deadline: %w", os.ErrDeadlineExceeded), "deadline"},
+		{errors.New("decode"), "other"},
+	} {
+		if got := unmappedReason(c.err); got != c.want {
+			t.Errorf("unmappedReason(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/XTXMarkets/ternfs/go/core/timing"
 	"github.com/XTXMarkets/ternfs/go/msgs"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/server"
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/staging"
 )
 
 // Metrics are pushed as InfluxDB line protocol, as the other TernFS Go
@@ -38,7 +39,9 @@ const (
 	measConnections    = metricsPrefix + "connections"            // open (gauge) and close counters
 	measAdmission      = metricsPrefix + "admission"              // in-flight, reply work, cache, sessions
 	measState          = metricsPrefix + "state"                  // opens, aliases, publishes
-	measStaging        = metricsPrefix + "staging"                // files, bytes, retired, unlinked, busy, hydrations
+	measStaging        = metricsPrefix + "staging"                // files, bytes, retired, unlinked, busy, failed, quarantined, hydrations
+	measStagingErrors  = metricsPrefix + "staging_errors"         // tag kind; count of failed staging disk operations
+	measUnmapped       = metricsPrefix + "unmapped_errors"        // tag reason; count of errors replied as IO
 	measReplay         = metricsPrefix + "replay"                 // the persistent reply cache
 	measBackend        = metricsPrefix + "backend"                // tags service, kind; count, attempts
 	measBackendLatency = metricsPrefix + "backend_latency_bucket" // tags service, kind, le; count
@@ -184,7 +187,17 @@ func (p *metricsPusher) build(b *log.MetricsBuilder, now time.Time) {
 	b.FieldU64("aliases", uint64(snap.Aliases))
 	b.FieldU64("publishes", snap.Publishes)
 	b.FieldU64("publish_delays", snap.PublishDelays)
+	b.FieldU64("publish_failures", snap.PublishFailures)
+	b.FieldU64("unknown_outcomes", snap.UnknownOutcomes)
 	b.Timestamp(now)
+
+	for _, u := range snap.Unmapped {
+		b.Measurement(measUnmapped)
+		p.tags(b)
+		b.Tag("reason", u.Reason)
+		b.FieldU64("count", u.Count)
+		b.Timestamp(now)
+	}
 
 	b.Measurement(measReplay)
 	p.tags(b)
@@ -206,8 +219,20 @@ func (p *metricsPusher) build(b *log.MetricsBuilder, now time.Time) {
 	b.FieldU64("retired", uint64(snap.StagingRetired))
 	b.FieldU64("unlinked", uint64(snap.StagingUnlinked))
 	b.FieldU64("busy", uint64(snap.StagingBusy))
+	b.FieldU64("failed", uint64(snap.StagingFailed))
+	b.FieldU64("quarantined", snap.StagingErrors.Quarantined)
 	b.FieldU64("hydrations_in_flight", uint64(snap.HydrationsInFlight))
 	b.Timestamp(now)
+
+	// Every kind is sent from the start, so that a rate over the first
+	// failure sees the counter rise from zero.
+	for kind := staging.IOErrorKind(0); kind < staging.NumIOErrorKinds; kind++ {
+		b.Measurement(measStagingErrors)
+		p.tags(b)
+		b.Tag("kind", kind.String())
+		b.FieldU64("count", snap.StagingErrors.Errors[kind])
+		b.Timestamp(now)
+	}
 
 	if p.counters != nil {
 		p.buildBackend(b, now)

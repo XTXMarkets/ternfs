@@ -38,6 +38,7 @@ type LocalStore struct {
 
 	fileLocks  keyedlock.Locker[vfs.InodeID]
 	createFile func(string) (*os.File, error)
+	ioErrors   *ioErrors
 }
 
 type localStagingEntry struct {
@@ -66,6 +67,7 @@ func NewLocalStore(dir string, logger *slog.Logger) (*LocalStore, error) {
 		recovered:  make(map[vfs.InodeID]map[vfs.InodeID]struct{}),
 		log:        logger,
 		createFile: os.Create,
+		ioErrors:   &ioErrors{},
 	}
 	// Scan the staging directory and re-register any staging files
 	// left from a previous run.
@@ -150,6 +152,7 @@ func NewLocalStore(dir string, logger *slog.Logger) (*LocalStore, error) {
 		}
 		entry := &localStagingEntry{
 			file: &LocalFile{
+				errs:            s.ioErrors,
 				f:               f,
 				size:            size,
 				meta:            meta,
@@ -206,17 +209,20 @@ func (s *LocalStore) Create(id vfs.InodeID, meta Meta) (File, error) {
 	path := filepath.Join(s.dir, fmt.Sprintf("%016x.staging", uint64(id)))
 	f, err := s.createFile(path)
 	if err != nil {
+		s.ioErrors.record(IOErrorOpen, path, err)
 		return nil, err
 	}
 	// Write sidecar metadata.
 	metaPath := filepath.Join(s.dir, fmt.Sprintf("%016x.meta", uint64(id)))
 	if err := SaveMeta(metaPath, meta); err != nil {
+		s.ioErrors.record(IOErrorMetadata, metaPath, err)
 		f.Close()
 		os.Remove(path)
 		return nil, err
 	}
 	if meta.BaseID != 0 {
 		if err := f.Truncate(int64(meta.BaseSize)); err != nil {
+			s.ioErrors.record(IOErrorWrite, path, err)
 			f.Close()
 			os.Remove(path)
 			os.Remove(metaPath)
@@ -224,6 +230,7 @@ func (s *LocalStore) Create(id vfs.InodeID, meta Meta) (File, error) {
 		}
 	}
 	sf := &LocalFile{
+		errs:     s.ioErrors,
 		f:        f,
 		size:     meta.BaseSize,
 		meta:     meta,
@@ -416,6 +423,9 @@ func (s *LocalStore) updateNamespace(id vfs.InodeID, update func(*Meta)) error {
 	// the current candidate.
 	sf.meta.Candidate = sf.candidate
 	err := SaveMeta(sf.metaPath, sf.meta)
+	if err != nil {
+		s.ioErrors.record(IOErrorMetadata, sf.metaPath, err)
+	}
 	sf.checkpointDirty = err != nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -464,8 +474,13 @@ func (s *LocalStore) Quarantine(id vfs.InodeID) error {
 	s.removeTargetLocked(id, entry)
 	s.removeRecoveredLocked(id, entry.baseID)
 	s.mu.Unlock()
+	s.ioErrors.quarantined.Add(1)
 	entry.file.prepareRemove()
-	return quarantineStagingFiles(s.dir, id)
+	if err := quarantineStagingFiles(s.dir, id); err != nil {
+		s.ioErrors.record(IOErrorQuarantine, s.dir, err)
+		return err
+	}
+	return nil
 }
 
 // Preserve both halves at whichever locations they reach. Sync the source,
@@ -525,6 +540,7 @@ func (s *LocalStore) Remove(id vfs.InodeID) {
 	// A removal lost to a power loss would bring back a writer whose CLOSE
 	// had been answered, and the next OPEN would adopt it.
 	if err := syncDir(filepath.Dir(name)); err != nil {
+		s.ioErrors.record(IOErrorSync, filepath.Dir(name), err)
 		s.log.Warn("staging remove: cannot sync directory", "inode", id, "err", err)
 	}
 }

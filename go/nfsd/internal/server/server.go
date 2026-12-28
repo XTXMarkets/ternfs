@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/alert"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/clientrecords"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/keyedlock"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
@@ -76,6 +77,10 @@ type Server struct {
 	log                *slog.Logger
 	startedAt          time.Time
 	NFSAddr            string // the addr setting, for diagnostics
+	// Alerts raises an alert for a failure that fails a client's writes:
+	// a publication that failed and a namespace change with an unknown
+	// outcome. Nil raises none. Set it before serving.
+	Alerts *alert.Limiter
 	// clock is read by now; tests replace it with SetClock.
 	clock atomic.Pointer[func() time.Time]
 

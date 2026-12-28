@@ -56,7 +56,7 @@ func TestMetricsPayload(t *testing.T) {
 			t.Fatalf("line without the %s prefix: %s", metricsPrefix, line)
 		}
 	}
-	for _, want := range []string{measConnections + ",", measAdmission + ",", measState + ",", measStaging + ",", measProcess + ",", measIO + ","} {
+	for _, want := range []string{measConnections + ",", measAdmission + ",", measState + ",", measStaging + ",", measStagingErrors + ",", measProcess + ",", measIO + ","} {
 		if !strings.Contains(string(payload), want) {
 			t.Errorf("payload lacks %s", want)
 		}

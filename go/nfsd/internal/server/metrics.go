@@ -5,11 +5,17 @@
 package server
 
 import (
+	"errors"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/XTXMarkets/ternfs/go/msgs"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/staging"
 )
@@ -29,6 +35,9 @@ type Metrics struct {
 	mu      sync.Mutex
 	ops     map[opStatusKey]uint64
 	latency map[uint32]*opLatency
+	// unmapped counts errors with no closer NFS status, replied as IO, by
+	// unmappedReason.
+	unmapped map[string]uint64
 
 	compounds                atomic.Uint64
 	reads, writes            atomic.Uint64
@@ -43,6 +52,10 @@ type Metrics struct {
 	workWaiters              atomic.Int64
 	publishes                atomic.Uint64
 	publishDelays            atomic.Uint64 // CLOSEs and OPEN_DOWNGRADEs whose publication answered DELAY
+	publishFailures          atomic.Uint64 // CLOSEs whose publication failed
+	// Namespace changes whose outcome the backend could not establish,
+	// which failed the open writers they captured.
+	unknownOutcomes atomic.Uint64
 	// The persistent reply cache: records written, record writes and
 	// session file creations that failed, reply bytes recorded, intents
 	// written.
@@ -63,7 +76,49 @@ type opLatency struct {
 }
 
 func newMetrics() *Metrics {
-	return &Metrics{ops: make(map[opStatusKey]uint64), latency: make(map[uint32]*opLatency)}
+	return &Metrics{ops: make(map[opStatusKey]uint64), latency: make(map[uint32]*opLatency), unmapped: make(map[string]uint64)}
+}
+
+func (m *Metrics) unmappedError(err error) {
+	reason := unmappedReason(err)
+	m.mu.Lock()
+	m.unmapped[reason]++
+	m.mu.Unlock()
+}
+
+// unmappedReason names an error for the unmapped error counter: the TernFS
+// error, or the errno of a local system call, or "deadline" or "other".
+// The names are a fixed set, so they cannot add series without bound.
+func unmappedReason(err error) string {
+	var te msgs.TernError
+	if errors.As(err, &te) {
+		if name := te.String(); isReasonName(name) {
+			return name
+		}
+		return "other"
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name := unix.ErrnoName(errno); name != "" {
+			return name
+		}
+		return "other"
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return "deadline"
+	}
+	return "other"
+}
+
+// isReasonName excludes a TernError with no name, which prints as
+// TernError(n) and is not a valid metrics tag.
+func isReasonName(name string) bool {
+	for _, c := range name {
+		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return name != ""
 }
 
 // observeOp records one operation's status and duration, under the opcode
@@ -156,6 +211,12 @@ type OpLatencySnapshot struct {
 	SumNanos   uint64
 }
 
+// ReasonCount is one unmapped error counter.
+type ReasonCount struct {
+	Reason string
+	Count  uint64
+}
+
 // MetricsSnapshot holds the counters and gauges sampled for one export.
 // Different subsystems are read separately, not at one common instant.
 type MetricsSnapshot struct {
@@ -175,10 +236,13 @@ type MetricsSnapshot struct {
 	Sessions, Records, Groups, ActiveRequests     int
 	Opens, Aliases                                int
 	Publishes                                     uint64
-	PublishDelays                                 uint64
+	PublishDelays, PublishFailures                uint64
+	UnknownOutcomes                               uint64
+	Unmapped                                      []ReasonCount
 	StagingFiles, StagingRetired, StagingUnlinked int
-	StagingBusy                                   int
+	StagingBusy, StagingFailed                    int
 	StagingBytes                                  uint64
+	StagingErrors                                 staging.IOErrors
 	HydrationsInFlight                            int
 	ReplayRecords, ReplayWriteFailures            uint64
 	ReplayRecordBytes, ReplayIntents              uint64
@@ -200,6 +264,7 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 		ConnReadErrors: m.connReadErrors.Load(), ParseErrors: m.parseErrors.Load(),
 		WorkWaiters: m.workWaiters.Load(), WorkWaits: m.workWaits.Load(), WorkWaitNanos: m.workWaitNanos.Load(),
 		Publishes: m.publishes.Load(), PublishDelays: m.publishDelays.Load(),
+		PublishFailures: m.publishFailures.Load(), UnknownOutcomes: m.unknownOutcomes.Load(),
 	}
 	m.mu.Lock()
 	for k, n := range m.ops {
@@ -214,7 +279,11 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 		}
 		snap.Latency = append(snap.Latency, OpLatencySnapshot{Op: nfs4.NfsOpnum4Name(op), Cumulative: c, Count: l.count, SumNanos: l.sumNanos})
 	}
+	for reason, n := range m.unmapped {
+		snap.Unmapped = append(snap.Unmapped, ReasonCount{Reason: reason, Count: n})
+	}
 	m.mu.Unlock()
+	sort.Slice(snap.Unmapped, func(i, j int) bool { return snap.Unmapped[i].Reason < snap.Unmapped[j].Reason })
 	sort.Slice(snap.Ops, func(i, j int) bool {
 		return snap.Ops[i].Op < snap.Ops[j].Op || snap.Ops[i].Op == snap.Ops[j].Op && snap.Ops[i].Status < snap.Ops[j].Status
 	})
@@ -247,7 +316,9 @@ func (s *Server) MetricsSnapshot() MetricsSnapshot {
 	// A busy file is counted, but its size and flags are not known. Sizes
 	// are live, including UNSTABLE writes the checkpoint does not have yet.
 	if local, ok := s.stagingStore.(*staging.LocalStore); ok {
-		records, _ := local.Snapshot()
+		records, failed := local.Snapshot()
+		snap.StagingFailed = len(failed)
+		snap.StagingErrors = local.IOErrors()
 		for _, r := range records {
 			snap.StagingFiles++
 			if r.Locked {

@@ -141,6 +141,7 @@ func (s *Server) errToNFS(err error) uint32 {
 		return nfs4.NFS4ERR_EXIST
 	}
 	s.log.Warn("VFS error", "err", err)
+	s.metrics.unmappedError(err)
 	return nfs4.NFS4ERR_IO
 }
 

@@ -546,6 +546,9 @@ func (s *Server) endStaging(
 		status := s.errToNFS(endErr)
 		s.log.Error("close: publication failed", "inode", dataID, "name", meta.FileName,
 			"err", endErr, "status", nfs4.Nfsstat4Name(status))
+		s.metrics.publishFailures.Add(1)
+		s.Alerts.Raise("publication failed", "CLOSE of %q (inode %016x) could not publish: %v; the client gets %s",
+			meta.FileName, uint64(dataID), endErr, nfs4.Nfsstat4Name(status))
 		return 0, false, status
 	}
 	return published, false, nfs4.NFS4_OK

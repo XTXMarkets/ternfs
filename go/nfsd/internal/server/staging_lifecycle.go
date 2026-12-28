@@ -160,6 +160,9 @@ func (s *Server) finishNamespaceWriters(writers []namespaceWriter, op uint32, ba
 	}
 	if len(writers) > 0 && outcome == vfs.MutationUnknown {
 		s.log.Warn("namespace outcome unknown; captured writers failed", "err", backendErr)
+		s.metrics.unknownOutcomes.Add(1)
+		s.Alerts.Raise("namespace outcome unknown", "%s failed with %v and may have applied; %d open writers were failed",
+			nfs4.NfsOpnum4Name(op), backendErr, len(writers))
 		return nfs4.NFS4ERR_IO
 	}
 	return s.errToNFS(backendErr)

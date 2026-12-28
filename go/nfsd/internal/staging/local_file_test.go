@@ -6,10 +6,13 @@ package staging
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/XTXMarkets/ternfs/go/nfsd/internal/alert"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/nfs4"
 	"github.com/XTXMarkets/ternfs/go/nfsd/internal/vfs"
 )
@@ -93,5 +96,44 @@ func TestRetiredStagingReleasesDescriptorAndReopensOnRecovery(t *testing.T) {
 	data := make([]byte, 4)
 	if _, _, err := recoveredFile.Read(0, data, nil); err != nil || string(data) != "kept" {
 		t.Fatalf("recovered data = %q, err = %v", data, err)
+	}
+}
+
+type alertLog []string
+
+func (a *alertLog) RaiseAlert(format string, v ...any) { *a = append(*a, fmt.Sprintf(format, v...)) }
+
+// A staged write the disk refuses is counted by kind, and alerts once per
+// interval however many writes fail.
+func TestDiskWriteFailuresAreCountedAndAlerted(t *testing.T) {
+	store, err := NewLocalStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alerts alertLog
+	store.SetAlerts(alert.NewLimiter(&alerts, time.Minute))
+	store.createFile = func(path string) (*os.File, error) {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			return nil, err
+		}
+		return os.Open(path) // read-only: every write fails
+	}
+	id := vfs.MakeInodeID(vfs.InodeTypeFile, 100)
+	sf, err := store.Create(id, Meta{DirID: vfs.MakeInodeID(vfs.InodeTypeDir, 1), FileName: "file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Remove(id)
+	for range 3 {
+		if err := sf.Write(0, []byte("data")); err == nil {
+			t.Fatal("write to a read-only descriptor succeeded")
+		}
+	}
+	got := store.IOErrors()
+	if got.Errors[IOErrorWrite] != 3 {
+		t.Fatalf("write errors %d, want 3: %+v", got.Errors[IOErrorWrite], got)
+	}
+	if len(alerts) != 1 || !strings.HasPrefix(alerts[0], "staging write failed: ") {
+		t.Fatalf("alerts %q, want one staging write alert", alerts)
 	}
 }
