@@ -43,6 +43,10 @@ option(BUILD_SHARED_LIBS OFF)
 set(POSITION_INDEPENDENT_CODE off)
 add_compile_options(-fno-stack-protector -fdiagnostics-color=always -fno-stack-protector -g -gdwarf-4 -Wall -Wextra -Wno-sign-compare -Wno-unused-parameter -Wno-unused-variable -Wno-gnu-string-literal-operator-template -Wno-format-security)
 add_link_options(-fuse-ld=lld -pthread)
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Used by Expected.hpp
+    add_compile_options(-Werror=consumed)
+endif()
 
 # valgrind we currently use cannot digest certain instructions
 add_compile_options("$<$<CONFIG:valgrind>:-march=haswell;-maes;-mgfni>")

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <concepts>
 #include <memory>
 #include <rocksdb/db.h>
 #include <rocksdb/statistics.h>
@@ -13,6 +14,7 @@
 #include "Bincode.hpp"
 #include "Msgs.hpp"
 #include "Env.hpp"
+#include "Expected.hpp"
 
 #define ROCKS_DB_CHECKED_MSG(status, ...) \
     do { \
@@ -51,11 +53,17 @@ private:
     std::string _msg;
 };
 
+// A field view is the size of a pointer and stores a pointer to its bytes.
+template<typename T>
+    concept TrivialFields = (sizeof(T) == sizeof(char*)) && requires {
+        { &T::_data } -> std::same_as<char* T::*>;
+    };
+
+// An inline buffer of T::MAX_SIZE, for fixed-size keys and values that are built and then written.
 template<typename T>
 struct StaticValue {
 private:
-    static_assert(sizeof(T) == sizeof(char*));
-    static_assert(std::is_same_v<decltype(((T*)nullptr)->_data), char*>);
+    static_assert(TrivialFields<T>);
     std::array<char, T::MAX_SIZE> _data;
 public:
     StaticValue(const StaticValue& other) {
@@ -92,11 +100,11 @@ public:
     }
 };
 
+// no storage, a view of bytes someone else owns, such as a std::string a value was read into, or an iterator's current slice.
 template<typename T>
 struct ExternalValue {
 private:
-    static_assert(sizeof(T) == sizeof(char*));
-    static_assert(std::is_same_v<decltype(((T*)nullptr)->_data), char*>);
+    static_assert(TrivialFields<T>);
     T _val;
 public:
     ExternalValue() {
@@ -127,36 +135,85 @@ public:
     }
 };
 
-template<typename T>
-struct OwnedValue {
-    static_assert(sizeof(T) == sizeof(char*));
-    static_assert(std::is_same_v<decltype(((T*)nullptr)->_data), char*>);
-    T _val;
-public:
-    OwnedValue() = delete;
-    OwnedValue<T>& operator=(const OwnedValue<T>&) = delete;
+// A value in a buffer of its own, which can be modified and moved. It is built
+// with T::calcSize and T::afterAlloc:
+//
+//     OwnedValue<DirectoryBody> dir(info);
+//     dir.setOwnerId(ownerId);
+//
+// or read from the DB with DbGet(). Getters return values that are only read
+// as a const OwnedValue.
+//
+// The base is a view of the bytes. Moves rebind its pointer without carrying
+// over any other state from the base.
+template<TrivialFields T>
+    requires (!std::is_final_v<T> && std::is_default_constructible_v<T>) &&
+        requires (T& value, const T& readOnly) {
+            value.checkSize(size_t{});
+            { readOnly.size() } -> std::convertible_to<size_t>;
+        }
+struct OwnedValue : T {
+private:
+    std::string _buf;
 
-    template<typename ...Args>
-    OwnedValue(Args&&... args) {
-        size_t sz = T::calcSize(std::forward<Args>(args)...);
-        _val._data = (char*)malloc(sz);
-        ALWAYS_ASSERT(_val._data);
-        _val.afterAlloc(std::forward<Args>(args)...);
-        ALWAYS_ASSERT(_val.size() == sz);
+    void _reset() {
+        T::_data = _buf.empty() ? nullptr : _buf.data();
     }
 
-    ~OwnedValue() {
-        free(_val._data);
+public:
+    // Takes the bytes of a value read from the DB.
+    explicit OwnedValue(std::string&& buf) : T(), _buf(std::move(buf)) {
+        _reset();
+        T::checkSize(_buf.size());
+    }
+
+    template<typename ...Args>
+        requires requires (T& value, Args&&... args) {
+            { T::calcSize(std::forward<Args>(args)...) } -> std::convertible_to<size_t>;
+            value.afterAlloc(std::forward<Args>(args)...);
+        }
+    OwnedValue(Args&&... args) : T() {
+        size_t sz = T::calcSize(std::forward<Args>(args)...);
+        _buf.resize(sz);
+        _reset();
+        T::afterAlloc(std::forward<Args>(args)...);
+        ALWAYS_ASSERT(T::size() == sz);
+    }
+
+    OwnedValue(const OwnedValue&) = delete;
+    OwnedValue& operator=(const OwnedValue&) = delete;
+
+    OwnedValue(OwnedValue&& other) noexcept : T(), _buf(std::move(other._buf)) {
+        _reset();
+        other._buf.clear();
+        static_cast<T&>(other)._data = nullptr;
+    }
+
+    OwnedValue& operator=(OwnedValue&& other) noexcept {
+        _buf = std::move(other._buf);
+        _reset();
+        other._buf.clear();
+        static_cast<T&>(other)._data = nullptr;
+        return *this;
     }
 
     rocksdb::Slice toSlice() const {
-        return rocksdb::Slice(_val._data, _val.size());
-    }
-
-    T operator()() {
-        return _val;
+        return rocksdb::Slice(_buf.data(), T::size());
     }
 };
+
+// Reads a value, or nothing if it doesn't exist. Other errors throw as
+// ROCKS_DB_CHECKED does.
+template<typename T>
+Optional<OwnedValue<T>> DbGet(rocksdb::DB* db, const rocksdb::ReadOptions& options, rocksdb::ColumnFamilyHandle* cf, const rocksdb::Slice& key) {
+    std::string buf;
+    auto status = db->Get(options, cf, key, &buf);
+    if (status.IsNotFound()) {
+        return std::nullopt;
+    }
+    ROCKS_DB_CHECKED(status);
+    return OwnedValue<T>(std::move(buf));
+}
 
 // We use byteswap to go from LE to BE, and vice-versa.
 static_assert(std::endian::native == std::endian::little);
