@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <ostream>
 #include <resolv.h>
@@ -1504,6 +1505,120 @@ TEST_CASE("CdcLeaderClearsOtherReplicas") {
             }
         }
     }
+}
+
+static void applyRegistryRequest(TempRegistryDB& db, const std::function<void(RegistryReqContainer&)>& fill) {
+    std::vector<LogsDBLogEntry> logEntries;
+    std::vector<RegistryDBWriteResult> writeResults;
+    auto& entry = logEntries.emplace_back();
+    entry.idx = db->lastAppliedLogEntry() + 1;
+    RegistryDBLogEntry registryLogEntry;
+    registryLogEntry.entryTime = ternNow();
+    fill(registryLogEntry.requests.els.emplace_back());
+    entry.value.resize(registryLogEntry.packedSize());
+    BincodeBuf buf((char*)entry.value.data(), entry.value.size());
+    registryLogEntry.pack(buf);
+    buf.ensureFinished();
+    db->processLogEntries(logEntries, writeResults);
+    REQUIRE(writeResults.size() == 1);
+    CHECK(writeResults[0].err == TernError::NO_ERROR);
+}
+
+TEST_CASE("ShardRegisterKeepsLeader") {
+    RegistryOptions options;
+    TempRegistryDB db(LogLevel::LOG_ERROR);
+    db.open(options);
+
+    AddrsInfo addrsInfo;
+    parseIpv4Addr("1.2.3.4:8080", addrsInfo.addrs[0]);
+
+    auto registerShard = [&](uint8_t replica, bool isLeader) {
+        applyRegistryRequest(db, [&](RegistryReqContainer& reqContainer) {
+            auto& req = reqContainer.setRegisterShard();
+            req.location = DEFAULT_LOCATION;
+            req.shrid = ShardReplicaId(ShardId(1), ReplicaId(replica));
+            req.isLeader = isLeader;
+            req.addrs = addrsInfo;
+        });
+    };
+    auto isLeader = [&](uint8_t replica) {
+        std::vector<FullShardInfo> shards;
+        db->shards(shards);
+        for (const auto& shard : shards) {
+            if (shard.locationId == DEFAULT_LOCATION && shard.id == ShardReplicaId(ShardId(1), ReplicaId(replica))) {
+                return shard.isLeader;
+            }
+        }
+        FAIL("replica not found");
+        return false;
+    };
+
+    // bootstrap: no leader until one is advertised
+    registerShard(4, false);
+    CHECK(isLeader(4) == false);
+    registerShard(4, true);
+    CHECK(isLeader(4) == true);
+
+    // restart: the first registration is non-leader
+    registerShard(4, false);
+    CHECK(isLeader(4) == true);
+
+    registerShard(0, false);
+    CHECK(isLeader(0) == false);
+    CHECK(isLeader(4) == true);
+
+    registerShard(0, true);
+    CHECK(isLeader(0) == true);
+    CHECK(isLeader(4) == false);
+
+    applyRegistryRequest(db, [&](RegistryReqContainer& reqContainer) {
+        auto& req = reqContainer.setClearShardInfo();
+        req.location = DEFAULT_LOCATION;
+        req.shrid = ShardReplicaId(ShardId(1), ReplicaId(0));
+    });
+    CHECK(isLeader(0) == false);
+}
+
+TEST_CASE("CdcRegisterKeepsLeader") {
+    RegistryOptions options;
+    TempRegistryDB db(LogLevel::LOG_ERROR);
+    db.open(options);
+
+    AddrsInfo addrsInfo;
+    parseIpv4Addr("1.2.3.4:8080", addrsInfo.addrs[0]);
+
+    auto registerCdc = [&](uint8_t replica, bool isLeader) {
+        applyRegistryRequest(db, [&](RegistryReqContainer& reqContainer) {
+            auto& req = reqContainer.setRegisterCdc();
+            req.location = DEFAULT_LOCATION;
+            req.replica = ReplicaId(replica);
+            req.isLeader = isLeader;
+            req.addrs = addrsInfo;
+        });
+    };
+    auto isLeader = [&](uint8_t replica) {
+        std::vector<CdcInfo> cdcs;
+        db->cdcs(cdcs);
+        for (const auto& cdc : cdcs) {
+            if (cdc.locationId == DEFAULT_LOCATION && cdc.replicaId == ReplicaId(replica)) {
+                return cdc.isLeader;
+            }
+        }
+        FAIL("replica not found");
+        return false;
+    };
+
+    registerCdc(4, false);
+    CHECK(isLeader(4) == false);
+    registerCdc(4, true);
+    CHECK(isLeader(4) == true);
+
+    registerCdc(4, false);
+    CHECK(isLeader(4) == true);
+
+    registerCdc(0, true);
+    CHECK(isLeader(0) == true);
+    CHECK(isLeader(4) == false);
 }
 
 static FullBlockServiceInfo testBlockService(uint64_t id, uint8_t storageClass, const char* failureDomain, BlockServiceFlags flags, bool hasFiles) {

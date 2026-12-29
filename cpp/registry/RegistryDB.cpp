@@ -281,7 +281,8 @@ void RegistryDB::processLogEntries(std::vector<LogsDBLogEntry>& logEntries, std:
                         }
                     }
                 }
-                info.isLeader = req.isLeader;
+                // a restarting leader registers as non-leader first; it keeps the flag until another replica takes it
+                info.isLeader = info.isLeader || req.isLeader;
                 info.addrs = req.addrs;
                 info.lastSeen = requestTime;
                 shardToLastHeartBeat(info, lastHeartBeat());
@@ -333,7 +334,7 @@ void RegistryDB::processLogEntries(std::vector<LogsDBLogEntry>& logEntries, std:
                         }
                     }
                 }
-                info.isLeader = req.isLeader;
+                info.isLeader = info.isLeader || req.isLeader;
                 info.addrs = req.addrs;
                 info.lastSeen = requestTime;
                 cdcToLastHeartBeat(info, lastHeartBeat());
