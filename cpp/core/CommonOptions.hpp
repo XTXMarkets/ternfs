@@ -307,6 +307,8 @@ struct LogsDBOptions {
     bool initialStart = false;
     ReplicaId replicaId = ReplicaId::invalid();
     uint8_t location = 0;
+    // 0 = off. Applied to every column family of the server's RocksDB.
+    Duration rocksdbPeriodicCompaction = 0;
 };
 
 static inline bool parseLogsDBOptions(CommandLineArgs& args, LogsDBOptions& options) {
@@ -343,6 +345,14 @@ static inline bool parseLogsDBOptions(CommandLineArgs& args, LogsDBOptions& opti
         options.initialStart = true;
         return true;
     }
+    if (arg == "-rocksdb-periodic-compaction") {
+        options.rocksdbPeriodicCompaction = parseDuration(args.next());
+        if (options.rocksdbPeriodicCompaction.ns < 0) {
+            fprintf(stderr, "-rocksdb-periodic-compaction must not be negative\n");
+            args.dieWithUsage();
+        }
+        return true;
+    }
     return false;
 }
 
@@ -363,6 +373,8 @@ static inline void printLogsDBOptionsUsage() {
     fprintf(stderr, "    	Which replica are we running as [0-4]\n");
     fprintf(stderr, " -location\n");
     fprintf(stderr, "    	Which location we are running as [0-255]. Default is 0\n");
+    fprintf(stderr, " -rocksdb-periodic-compaction\n");
+    fprintf(stderr, "    	Recompact RocksDB files older than this (e.g. 168h). Default is 0 (off)\n");
 }
 
 static inline bool validateLogsDBOptions(const LogsDBOptions& options) {
@@ -462,6 +474,8 @@ struct ServerOptions {
     // If non-zero, UDP packets will be dropped with this probability. Useful to test
     // resilience of the system.
     double simulateOutgoingPacketDrop = 0.0;
+    // SO_RCVBUF requested per UDP socket; the kernel doubles it and caps it at net.core.rmem_max.
+    int32_t udpRecvBufferSize = 1 << 20;
 };
 
 static inline bool parseServerOptions(CommandLineArgs& args, ServerOptions& options) {
@@ -482,6 +496,15 @@ static inline bool parseServerOptions(CommandLineArgs& args, ServerOptions& opti
         options.simulateOutgoingPacketDrop = parseProbability(args.next());
         return true;
     }
+    if (arg == "-udp-recv-buffer-size") {
+        uint32_t size = parseUint32(args.next());
+        if (size == 0 || size > std::numeric_limits<int32_t>::max()) {
+            fprintf(stderr, "-udp-recv-buffer-size must be in (0, %d], got %u\n", std::numeric_limits<int32_t>::max(), size);
+            args.dieWithUsage();
+        }
+        options.udpRecvBufferSize = size;
+        return true;
+    }
     return false;
 }
 
@@ -491,6 +514,8 @@ static inline void printServerOptionsUsage() {
     fprintf(stderr, "    	Addresses we bind ourselves too and advertise to registry. At least one needs to be provided and at most 2\n");
     fprintf(stderr, " -outgoing-packet-drop [0, 1)\n");
     fprintf(stderr, "    	Drop given ratio of packets after processing them.\n");
+    fprintf(stderr, " -udp-recv-buffer-size bytes\n");
+    fprintf(stderr, "    	SO_RCVBUF requested for each UDP socket (default 1048576). Capped by net.core.rmem_max.\n");
 }
 
 static inline bool validateServerOptions(const ServerOptions& options) {

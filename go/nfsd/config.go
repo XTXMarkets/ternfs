@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,6 +14,8 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/XTXMarkets/ternfs/go/core/log"
@@ -35,8 +38,16 @@ type config struct {
 	Registry string `json:"registry"`
 	// Exports are the directories clients may reach; at least one is
 	// required, and "/" exports the whole filesystem. The directories
-	// above an export list only the way down to it.
+	// above an export list only the way down to it. An entry of type
+	// "exclude" is a directory inside an export that clients may not
+	// reach.
 	Exports []export `json:"exports"`
+	// HandleSecret is where the secret that signs every filehandle is.
+	// Without it a filehandle is a bare inode id, which a client can
+	// forge to reach any inode, exported or not.
+	HandleSecret *secretSource `json:"handle_secret"`
+	// handleSecret is the secret HandleSecret names, read by validate.
+	handleSecret []byte
 	// Staging is the staging directory: writes, sessions and client
 	// records. Required.
 	Staging string `json:"staging"`
@@ -50,6 +61,10 @@ type config struct {
 	// numeric id.
 	Owner      string `json:"owner"`
 	OwnerGroup string `json:"owner_group"`
+	// Dmask and Fmask are the permission bits every directory and every
+	// file leaves out of the mode 0777 it reports.
+	Dmask modeMask `json:"dmask"`
+	Fmask modeMask `json:"fmask"`
 	// AllowMinor2 also accepts NFSv4.2 COMPOUNDs, served as NFSv4.1 with
 	// every 4.2 operation unsupported.
 	AllowMinor2 bool `json:"allow_minor_version_2"`
@@ -81,10 +96,69 @@ type config struct {
 	XmonAppType string `json:"xmon_app_type"`
 }
 
-// export is one directory clients may reach.
+// export is one directory clients may reach, or one inside such a
+// directory that they may not.
 type export struct {
 	// Path is the directory's absolute path in the served filesystem.
 	Path string `json:"path"`
+	// Type is exportType, or left out, for a directory clients may reach,
+	// and excludeType for one they may not. The order of the entries does
+	// not matter: an exclude applies to the export it is inside.
+	Type string `json:"type,omitempty"`
+}
+
+const (
+	exportType  = "export"
+	excludeType = "exclude"
+)
+
+// secretSource says where a secret is: exactly one of Value and File is
+// set. The secret is hex digits wherever it is.
+type secretSource struct {
+	// Value is the secret itself.
+	Value string `json:"value"`
+	// File is a file holding the secret.
+	File string `json:"file"`
+}
+
+// read returns the secret, at least vfs.MinHandleSecretSize bytes. Its
+// errors do not quote the secret.
+func (s *secretSource) read() ([]byte, error) {
+	text := s.Value
+	switch {
+	case (s.Value == "") == (s.File == ""):
+		return nil, errors.New("exactly one of value and file is required")
+	case s.File != "":
+		data, err := os.ReadFile(s.File)
+		if err != nil {
+			return nil, err
+		}
+		text = strings.TrimSpace(string(data))
+	}
+	secret, err := hex.DecodeString(text)
+	switch {
+	case err != nil:
+		return nil, errors.New("the secret is not an even number of hex digits")
+	case len(secret) < vfs.MinHandleSecretSize:
+		return nil, fmt.Errorf("the secret is %d bytes, fewer than %d", len(secret), vfs.MinHandleSecretSize)
+	}
+	return secret, nil
+}
+
+// modeMask is permission bits written in JSON as a string of octal digits,
+// such as "022".
+type modeMask uint32
+
+func (m *modeMask) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		if v, err := strconv.ParseUint(s, 8, 32); err == nil && v <= 0o777 {
+			*m = modeMask(v)
+			return nil
+		}
+	}
+	// The decoder names the key only in an UnmarshalTypeError.
+	return &json.UnmarshalTypeError{Value: string(b), Type: reflect.TypeFor[modeMask]()}
 }
 
 // duration is a time.Duration written in JSON as a Go duration string,
@@ -108,6 +182,8 @@ func defaultConfig() config {
 		Addr:            ":2049",
 		Owner:           "nobody",
 		OwnerGroup:      "nogroup",
+		Dmask:           0o022,
+		Fmask:           0o133,
 		ReplyWorkMiB:    server.DefaultReplyWorkBudgetMiB,
 		MaxInFlight:     server.DefaultMaxInFlightPerConn,
 		MetricsInterval: duration(defaultMetricsInterval),
@@ -143,9 +219,22 @@ func parseConfig(fs *flag.FlagSet, args []string) (config, error) {
 
 // exportPaths returns the paths of the exports, in order.
 func (c *config) exportPaths() []string {
-	paths := make([]string, len(c.Exports))
-	for i, e := range c.Exports {
-		paths[i] = e.Path
+	var paths []string
+	for _, e := range c.Exports {
+		if e.Type != excludeType {
+			paths = append(paths, e.Path)
+		}
+	}
+	return paths
+}
+
+// excludePaths returns the paths of the excluded directories, in order.
+func (c *config) excludePaths() []string {
+	var paths []string
+	for _, e := range c.Exports {
+		if e.Type == excludeType {
+			paths = append(paths, e.Path)
+		}
 	}
 	return paths
 }
@@ -169,7 +258,7 @@ func (c *config) load(path string) error {
 }
 
 // validate rejects settings the server cannot run with, naming the key and
-// the config file at path.
+// the config file at path. It also reads the handle secret.
 func (c *config) validate(path string) error {
 	errorf := func(format string, args ...any) error {
 		return fmt.Errorf("config file %s: %s", path, fmt.Sprintf(format, args...))
@@ -190,11 +279,25 @@ func (c *config) validate(path string) error {
 	case c.InfluxOrigin != "" && c.Filesystem == "":
 		return errorf("filesystem is required with influx_db_origin")
 	}
-	if len(c.Exports) == 0 {
+	for _, e := range c.Exports {
+		switch e.Type {
+		case "", exportType, excludeType:
+		default:
+			return errorf("exports: %q has type %q, which is not %s or %s", e.Path, e.Type, exportType, excludeType)
+		}
+	}
+	if len(c.exportPaths()) == 0 {
 		return errorf(`exports is required; [{"path": "/"}] exports the whole filesystem`)
 	}
-	if err := vfs.CheckExports(c.exportPaths()); err != nil {
+	if err := vfs.CheckExports(c.exportPaths(), c.excludePaths()); err != nil {
 		return errorf("exports: %v", err)
+	}
+	if c.HandleSecret != nil {
+		secret, err := c.HandleSecret.read()
+		if err != nil {
+			return errorf("handle_secret: %v", err)
+		}
+		c.handleSecret = secret
 	}
 	switch log.XmonAppType(c.XmonAppType) {
 	case log.XMON_NEVER, log.XMON_DAYTIME, log.XMON_CRITICAL:

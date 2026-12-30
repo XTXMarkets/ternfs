@@ -77,11 +77,13 @@ it its staged writers, and a client without a record is new.
 
 ## Filehandles and client views
 
-A filehandle is an eight-byte TernFS inode ID. The server reports
-`FH4_PERSISTENT`. A new-file OPEN returns the empty published placeholder's
-handle; an existing-file OPEN returns the published inode's handle. The
-transient staging inode is separate. FILEID and FILEHANDLE describe the
-handle, even when I/O uses staging or another published version.
+A filehandle is an eight-byte TernFS inode ID, followed by a MAC when
+there is a [handle secret](internal/vfs/handle.go); "handle" below means
+the inode it names. The server reports `FH4_PERSISTENT`. A new-file OPEN
+returns the empty published placeholder's handle; an existing-file OPEN
+returns the published inode's handle. The transient staging inode is
+separate. FILEID and FILEHANDLE describe the handle, even when I/O uses
+staging or another published version.
 
 An open records both its handle inode and its data inode. Real-stateid
 operations use the open's data inode. GETATTR, VERIFY and special-stateid
@@ -527,6 +529,13 @@ see [snapshot consistency](inspect/README.md#snapshot-consistency).
   inode it named at startup, so a replacement directory is hidden rather
   than shown unfiltered. Inside an export it passes every call through.
   `[{"path": "/"}]` exports the whole filesystem.
+* The same wrapper makes and checks the
+  [filehandles](internal/vfs/handle.go); what signing covers is in
+  [filehandle secrets](DEPLOYMENT.md#filehandle-secrets). A signed handle
+  shows that the server gave it out for an inode a client reached through
+  an export. It does not say which export: a TernFS file does not record
+  its parent, so the server could not check that later, and a handle that
+  named its export would change whenever the exports did.
 
 Beyond the usual namespace and data calls, the interface has what the
 copy-on-write design needs: constructing a transient file, linking it at a

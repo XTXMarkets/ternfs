@@ -70,7 +70,7 @@ func main() {
 		os.Exit(1)
 	}
 	slogger.Info("filesystem opened", "target", target)
-	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths())
+	exported, err := vfs.NewExportedTernVFS(fs, cfg.exportPaths(), cfg.excludePaths(), cfg.handleSecret)
 	if err != nil {
 		slogger.Error("resolving exports", "err", err)
 		os.Exit(1)
@@ -80,7 +80,7 @@ func main() {
 			"path", cfg.Staging, "writers", n)
 		os.Exit(1)
 	}
-	slogger.Info("exports resolved", "exports", cfg.exportPaths())
+	slogger.Info("exports resolved", "exports", cfg.exportPaths(), "excludes", cfg.excludePaths(), "signed_filehandles", exported.SignsHandles())
 
 	srv, err := server.NewServer(exported, ss, slogger)
 	if err != nil {
@@ -92,6 +92,7 @@ func main() {
 	srv.AllowMinorVersion2 = cfg.AllowMinor2
 	srv.ReadOnly = cfg.ReadOnly
 	srv.SetOwner(cfg.Owner, cfg.OwnerGroup)
+	srv.SetModeMasks(uint32(cfg.Dmask), uint32(cfg.Fmask))
 	if cfg.ReadOnly {
 		slogger.Info("read-only: every change to the filesystem is refused")
 	}

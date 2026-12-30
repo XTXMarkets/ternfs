@@ -84,21 +84,31 @@ void decommissionMetrics(MetricsBuilder& metrics, const std::vector<FullBlockSer
     }
 }
 
-RegistryMetricsInserter::RegistryMetricsInserter(Logger& logger, std::shared_ptr<XmonAgent>& xmon, const RegistryOptions& options, const RegistryDB& registryDB, const LogsDB& logsDB) :
+RegistryMetricsInserter::RegistryMetricsInserter(Logger& logger, std::shared_ptr<XmonAgent>& xmon, const RegistryOptions& options, const RegistryDB& registryDB, const LogsDB& logsDB, SharedRocksDB& sharedDB) :
     PeriodicLoop(logger, xmon, "metrics", {1_sec, 1.0, 1_mins, 0.1}),
     _options(options),
     _registryDB(registryDB),
     _logsDB(logsDB),
+    _sharedDB(sharedDB),
     _sendMetricsAlert(XmonAppType::DAYTIME, 1_mins)
 {}
 
 bool RegistryMetricsInserter::periodicStep() {
+    _sharedDB.dumpRocksDBStatistics();
     if (!_logsDB.getStats().isLeader.load(std::memory_order_relaxed)) {
         _env.clearAlert(_sendMetricsAlert);
         return true;
     }
     _registryDB.blockServices(_blockServices);
-    decommissionMetrics(_metricsBuilder, _blockServices, _options.alertAfterUnavailableFailureDomains, ternNow());
+    auto now = ternNow();
+    decommissionMetrics(_metricsBuilder, _blockServices, _options.alertAfterUnavailableFailureDomains, now);
+    _rocksDBStats.clear();
+    _sharedDB.rocksDBMetrics(_rocksDBStats);
+    for (const auto& [name, value]: _rocksDBStats) {
+        _metricsBuilder.measurement("eggsfs_registry_rocksdb");
+        _metricsBuilder.fieldU64(name, value);
+        _metricsBuilder.timestamp(now);
+    }
     if (_metricsBuilder.payload().empty()) {
         return true;
     }

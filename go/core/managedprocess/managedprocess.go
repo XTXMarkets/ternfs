@@ -665,10 +665,11 @@ func (procs *ManagedProcesses) StartNfsWithStop(ll *log.Logger, opts *NfsOpts) (
 	createDataDir(stagingDir)
 	// nfsd takes every setting from its config file.
 	config, err := json.Marshal(map[string]any{
-		"addr":     opts.Addr,
-		"registry": opts.RegistryAddress,
-		"staging":  stagingDir,
-		"verbose":  opts.LogLevel == log.DEBUG || opts.LogLevel == log.TRACE,
+		"handle_secret": map[string]string{"value": "7465726e7465737473206e667364206b6579"},
+		"addr":          opts.Addr,
+		"registry":      opts.RegistryAddress,
+		"staging":       stagingDir,
+		"verbose":       opts.LogLevel == log.DEBUG || opts.LogLevel == log.TRACE,
 		"exports": []struct {
 			Path string `json:"path"`
 		}{{Path: "/"}},

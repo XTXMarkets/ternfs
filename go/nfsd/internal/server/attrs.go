@@ -181,15 +181,24 @@ func inodeNFSType(id vfs.InodeID) uint32 {
 	}
 }
 
-// inodeNFSMode returns the NFS permission mode for an inode.
-func inodeNFSMode(id vfs.InodeID) uint32 {
+// fileModes are the modes every directory and every file reports.
+type fileModes struct {
+	dir, file uint32
+}
+
+// defaultFileModes are the modes reported unless SetModeMasks changes them.
+var defaultFileModes = fileModes{dir: 0o755, file: 0o644}
+
+// mode returns the NFS permission mode for an inode. A symlink's is always
+// 0777.
+func (m fileModes) mode(id vfs.InodeID) uint32 {
 	switch id.Type() {
 	case vfs.InodeTypeDir:
-		return 0755
+		return m.dir
 	case vfs.InodeTypeSymlink:
-		return 0777
+		return 0o777
 	default:
-		return 0644
+		return m.file
 	}
 }
 
@@ -198,15 +207,16 @@ type fileOwner struct {
 	user, group string
 }
 
-// encodeAttrs encodes the requested attributes into an XDR byte buffer.
-// Attributes MUST be encoded in order of their bit position.
-func encodeAttrs(mask attrMask, owner fileOwner, id vfs.InodeID, ni vfs.NodeInfo) []byte {
-	return appendAttrs(make([]byte, 0, 256), mask, owner, id, ni)
+// encodeAttrs encodes the requested attributes of inode id of export into
+// an XDR byte buffer. Attributes MUST be encoded in order of their bit
+// position.
+func (s *Server) encodeAttrs(mask attrMask, id vfs.InodeID, ni vfs.NodeInfo) []byte {
+	return s.appendAttrs(make([]byte, 0, 256), mask, id, ni)
 }
 
 // appendAttrs appends encodeAttrs's encoding to buf. For a given mask the
 // encoding has a fixed length, so a buffer of that capacity never grows.
-func appendAttrs(buf []byte, mask attrMask, owner fileOwner, id vfs.InodeID, ni vfs.NodeInfo) []byte {
+func (s *Server) appendAttrs(buf []byte, mask attrMask, id vfs.InodeID, ni vfs.NodeInfo) []byte {
 
 	// Word 0 attributes (bits 0-31).
 	if mask[0]&(1<<nfs4.FATTR4_SUPPORTED_ATTRS) != 0 {
@@ -270,8 +280,8 @@ func appendAttrs(buf []byte, mask attrMask, owner fileOwner, id vfs.InodeID, ni 
 	}
 	if mask[0]&(1<<nfs4.FATTR4_FILEHANDLE) != 0 {
 		// opaque<NFS4_FHSIZE>: length + data
-		buf = binary.BigEndian.AppendUint32(buf, 8)
-		buf = append(buf, vfs.InodeIDToFH(id)...)
+		buf = binary.BigEndian.AppendUint32(buf, uint32(s.filehandleSize()))
+		buf = s.appendFilehandle(buf, id)
 	}
 	if mask[0]&(1<<nfs4.FATTR4_FILEID) != 0 {
 		buf = binary.BigEndian.AppendUint64(buf, id.Fileid())
@@ -306,7 +316,7 @@ func appendAttrs(buf []byte, mask attrMask, owner fileOwner, id vfs.InodeID, ni 
 
 	// Word 1 attributes (bits 32-63).
 	if mask[1]&(1<<(nfs4.FATTR4_MODE-32)) != 0 {
-		buf = binary.BigEndian.AppendUint32(buf, inodeNFSMode(id))
+		buf = binary.BigEndian.AppendUint32(buf, s.modes.mode(id))
 	}
 	if mask[1]&(1<<(nfs4.FATTR4_NO_TRUNC-32)) != 0 {
 		buf = binary.BigEndian.AppendUint32(buf, nfs4.TRUE)
@@ -315,10 +325,10 @@ func appendAttrs(buf []byte, mask attrMask, owner fileOwner, id vfs.InodeID, ni 
 		buf = binary.BigEndian.AppendUint32(buf, 1)
 	}
 	if mask[1]&(1<<(nfs4.FATTR4_OWNER-32)) != 0 {
-		buf = encodeString(buf, owner.user)
+		buf = encodeString(buf, s.owner.user)
 	}
 	if mask[1]&(1<<(nfs4.FATTR4_OWNER_GROUP-32)) != 0 {
-		buf = encodeString(buf, owner.group)
+		buf = encodeString(buf, s.owner.group)
 	}
 	if mask[1]&(1<<(nfs4.FATTR4_RAWDEV-32)) != 0 {
 		buf = binary.BigEndian.AppendUint32(buf, 0)

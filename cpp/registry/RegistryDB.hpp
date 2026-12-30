@@ -66,6 +66,8 @@ private:
 
 
     TernTime _lastCalculatedShardBlockServices;
+    // heartbeat keys below this lastSeen are already handled, not persisted
+    uint64_t _staleScanFrom = 0;
     std::unordered_map<uint8_t, std::vector<BlockServiceInfoShort>> _shardBlockServices;
 
     mutable std::shared_mutex _replicaInfosMutex;

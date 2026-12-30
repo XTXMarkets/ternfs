@@ -28,3 +28,9 @@ RECC3
 # rather than becoming STALE at once; CREATE_SESSION still succeeds.
 EID5e
 EID9
+
+# These need a read delegation before they test DESTROY_SESSION, and nfsd
+# grants none. pynfs flags them destroy_session but not deleg, so nodeleg
+# keeps them when destroy_session is selected.
+DSESS9002
+DSESS9003

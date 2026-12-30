@@ -576,7 +576,7 @@ ssize_t ternfs_file_write_internal(struct ternfs_inode* enode, int flags, loff_t
     trace_eggsfs_file_write_enter(enode->inode.i_ino, *ppos, count);
     ternfs_debug("enode=%p, ino=%lu, count=%lu, size=%lld, *ppos=%lld status=%d", enode, enode->inode.i_ino, count, enode->inode.i_size, *ppos, enode->file.status);
 
-    if (enode->file.status != TERNFS_FILE_STATUS_WRITING) {
+    if (enode->file.status != TERNFS_FILE_STATUS_WRITING || enode->file.sealed) {
         err = -EROFS;
         goto out_err;
     }
@@ -928,9 +928,41 @@ out_err:
     goto out;
 }
 
-// Files are not visible until they're fully persisted, so fsync is unnecessary.
+// Files are not visible until they're fully persisted, so fsync is unnecessary,
+// except for O_TMPFILE: there it persists the data ahead of linkat and seals
+// the file, so that the early-cut span is the last one.
 static int file_fsync(struct file* f, loff_t start, loff_t end, int datasync) {
-    return 0;
+    if (likely(!(f->f_flags & __O_TMPFILE))) { return 0; }
+
+    struct ternfs_inode* enode = TERNFS_I(f->f_inode);
+    int err = 0;
+
+    trace_eggsfs_inode_lock(&enode->inode, TERNFS_INODE_LOCK, "fsync");
+    inode_lock(&enode->inode);
+
+    // already linked (the flag outlives linkat), or not ours to flush
+    if (enode->file.status != TERNFS_FILE_STATUS_WRITING || enode->file.owner != current->group_leader) {
+        goto out;
+    }
+
+    err = atomic_read(&enode->file.transient_err);
+    if (err < 0) { goto out; }
+
+    err = start_flushing(enode, false);
+    if (err < 0) { goto out; }
+
+    down(&enode->file.flushing_span_sema);
+    up(&enode->file.flushing_span_sema);
+
+    err = atomic_read(&enode->file.transient_err);
+    if (err < 0) { goto out; }
+
+    enode->file.sealed = true;
+
+out:
+    inode_unlock(&enode->inode);
+    trace_eggsfs_inode_lock(&enode->inode, TERNFS_INODE_UNLOCK, "fsync");
+    return err;
 }
 
 // filemap_fault() does not call file_accessed(), so mmap-driven reads would

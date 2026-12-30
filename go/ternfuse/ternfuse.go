@@ -261,6 +261,7 @@ type transientFile struct {
 	name          string
 	written       int64        // already flushed
 	span          *bufpool.Buf // null if we've already flushed the file, never zero
+	sealed        bool         // fsync'd tmpfile: data is persisted, no more writes
 }
 
 type failedTransientFile struct {
@@ -500,6 +501,9 @@ func (f *ternFile) Write(ctx context.Context, data []byte, off int64) (written u
 
 	switch tf := f.body.(type) {
 	case *transientFile:
+		if tf.sealed {
+			return 0, syscall.EROFS
+		}
 		if off < tf.written+int64(len(tf.span.Bytes())) {
 			logger.Info("refusing to write in the past off=%v written=%v len=%v", off, tf.written, int64(len(tf.span.Bytes())))
 			return 0, syscall.EINVAL
@@ -570,6 +574,9 @@ func (f *ternFile) Setattr(ctx context.Context, in *fuse.SetAttrIn, out *fuse.At
 		}
 		maxSpanSize := tf.spanPolicies.Entries[len(tf.spanPolicies.Entries)-1].MaxSize
 		remaining := int64(in.Size) - sz
+		if tf.sealed && remaining > 0 {
+			return syscall.EROFS
+		}
 		buf := make([]byte, min(int64(maxSpanSize), remaining))
 		logger.Debug("setattr transientFile size sz=%v in.Size=%v", sz, in.Size)
 		for remaining > 0 {
@@ -587,6 +594,32 @@ func (f *ternFile) Setattr(ctx context.Context, in *fuse.SetAttrIn, out *fuse.At
 		return syscall.ENOTSUP
 	default:
 		panic(fmt.Errorf("bad file type %T", f.body))
+	}
+}
+
+// Only does something for an unlinked O_TMPFILE: persists the data ahead of
+// linkat and seals the file, so that the early-cut span is the last one.
+func (f *ternFile) Fsync(ctx context.Context, flags uint32) syscall.Errno {
+	logger.Debug("fsync file=%v", f.id)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	switch tf := f.body.(type) {
+	case *transientFile:
+		if tf.name != "" || tf.sealed {
+			return 0
+		}
+		if err := f.writeSpan(); err != 0 {
+			return err
+		}
+		tf.span = bufPool.Get(0) // Link and getattr expect a span
+		tf.sealed = true
+		return 0
+	case failedTransientFile:
+		return tf.writeError
+	default:
+		return 0
 	}
 }
 
@@ -1141,6 +1174,7 @@ var _ = (fs.NodeSetattrer)((*ternNode)(nil))
 
 var _ = (fs.FileWriter)((*ternFile)(nil))
 var _ = (fs.FileFlusher)((*ternFile)(nil))
+var _ = (fs.FileFsyncer)((*ternFile)(nil))
 var _ = (fs.FileSetattrer)((*ternFile)(nil))
 var _ = (fs.FileReader)((*ternFile)(nil))
 

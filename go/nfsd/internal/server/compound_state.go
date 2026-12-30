@@ -55,8 +55,8 @@ type compoundState struct {
 	savedStateIDSet   bool
 }
 
-// setCurrentFH changes the current filehandle. Operations which do so
-// without producing a stateid invalidate the current stateid.
+// setCurrentFH changes the current filehandle to inode id. Operations
+// which do so without producing a stateid invalidate the current stateid.
 func (st *compoundState) setCurrentFH(id vfs.InodeID) {
 	st.currentID = id
 	st.currentIDSet = true

@@ -386,6 +386,7 @@ void Registry::start(const RegistryOptions& options, LoopThreads& threads) {
     rocksDBOptions.max_open_files = 1000;
     // We batch writes and flush manually.
     rocksDBOptions.manual_wal_flush = true;
+    rocksDBOptions.periodic_compaction_seconds = options.logsDBOptions.rocksdbPeriodicCompaction.ns / 1'000'000'000;
     _state->sharedDB->open(rocksDBOptions);
     _state->registryDB = std::make_unique<RegistryDB>(logger, xmon, options, *_state->sharedDB);
     _state->logsDB = std::make_unique<LogsDB>(
@@ -426,7 +427,7 @@ void Registry::start(const RegistryOptions& options, LoopThreads& threads) {
     threads.emplace_back(LoopThread::Spawn(std::move(registryLoop)));
     if (!options.metricsOptions.origin.empty()) {
         threads.emplace_back(LoopThread::Spawn(std::make_unique<RegistryMetricsInserter>(
-            logger, xmon, options, *_state->registryDB, *_state->logsDB)));
+            logger, xmon, options, *_state->registryDB, *_state->logsDB, *_state->sharedDB)));
     }
 }
 

@@ -111,6 +111,8 @@ func (s *Server) opCreate(args nfs4.CREATE4args, st *compoundState, w *nfs4.COMP
 
 // writeCreateOK finishes a successful CREATE of newID.
 func writeCreateOK(w *nfs4.COMPOUND4resWriter, st *compoundState, newID vfs.InodeID) uint32 {
+	// A directory that accepts a CREATE is inside an export, and so is
+	// what it creates.
 	st.setCurrentFH(newID)
 
 	ew := w.AppendResarray_Create()
@@ -137,7 +139,7 @@ func (s *Server) opGetfh(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
 	ew := w.AppendResarray_Getfh()
 	okW := ew.SetValue_Nfs4Ok()
 	fhW := okW.StartObject()
-	buf := fhW.SetData(vfs.InodeIDToFH(st.currentID)).Finish()
+	buf := fhW.SetData(s.appendFilehandle(nil, st.currentID)).Finish()
 	okW.Resume(buf)
 	buf = okW.Finish()
 	ew.Resume(buf)
@@ -196,11 +198,10 @@ func (s *Server) opLookupp(st *compoundState, w *nfs4.COMPOUND4resWriter) uint32
 }
 
 func (s *Server) opPutfh(args nfs4.PUTFH4args, st *compoundState, w *nfs4.COMPOUND4resWriter) uint32 {
-	fhData := args.Object().Data()
-	id, ok := vfs.FHToInodeID(fhData)
-	if !ok {
+	id, status := s.resolveFilehandle(args.Object().Data())
+	if status != nfs4.NFS4_OK {
 		r := w.AppendResarray_Putfh()
-		return finishStatusResponse(&r, nfs4.NFS4ERR_BADHANDLE)
+		return finishStatusResponse(&r, status)
 	}
 	st.setCurrentFH(id)
 	r := w.AppendResarray_Putfh()
@@ -208,7 +209,8 @@ func (s *Server) opPutfh(args nfs4.PUTFH4args, st *compoundState, w *nfs4.COMPOU
 }
 
 func (s *Server) opPutrootfh(st *compoundState, w *nfs4.COMPOUND4resWriter, isPub bool) uint32 {
-	st.setCurrentFH(s.fs.RootID())
+	root := s.fs.RootID()
+	st.setCurrentFH(root)
 	if isPub {
 		r := w.AppendResarray_Putpubfh()
 		return finishStatusResponse(&r, nfs4.NFS4_OK)

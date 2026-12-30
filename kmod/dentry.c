@@ -18,14 +18,15 @@
 
 TERNFS_DEFINE_COUNTER(ternfs_stat_dir_revalidations);
 
-static inline int ternfs_dir_needs_reval(struct ternfs_inode* dir, struct dentry* dentry, bool in_rcu) {
+// dir_fresh: the caller just refreshed the dir mtime, skip the expiry check.
+static inline int ternfs_dir_needs_reval(struct ternfs_inode* dir, struct dentry* dentry, bool in_rcu, bool dir_fresh) {
     // 0 => invalid
     // -ECHILD => revalidate parent dir
     // 1 => valid
     u64 dentry_dir_mtime = dentry->d_time;
     int ret;
     u64 t = get_jiffies_64();
-    if (t >= dir->dir.mtime_expiry) { ret = -ECHILD; }
+    if (!dir_fresh && t >= READ_ONCE(dir->dir.mtime_expiry)) { ret = -ECHILD; }
     else if (dentry_dir_mtime != dir->mtime) {
         struct inode* inode;
         if (in_rcu) {
@@ -90,19 +91,20 @@ static int ternfs_d_revalidate(struct inode *, const struct qstr *, struct dentr
         // we are either asked for validiti of our root dentry or we are bound mounted
         // either way we can't return invalid
         if (parent->d_sb != dentry->d_sb) { return 1; }
-        ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, true);
+        ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, true, false);
         if (parent != READ_ONCE(dentry->d_parent)) { return -ECHILD; }
         return ret;
     } else {
         parent = dget_parent(dentry);
         dir = d_inode(parent);
-        ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, false);
+        ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, false, false);
         if (ret == -ECHILD) {
             ternfs_counter_inc(ternfs_stat_dir_revalidations);
             ret = ternfs_dir_revalidate(TERNFS_I(dir));
             if (ret) { goto out; }
-            ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, false);
-            if (ret == -ECHILD) { ret = 1; }
+            // The expiry may have lapsed or been zeroed (local link) since the
+            // refresh; still compare mtimes rather than trusting the dentry.
+            ret = ternfs_dir_needs_reval(TERNFS_I(dir), dentry, false, true);
         }
 out:
         dput(parent);

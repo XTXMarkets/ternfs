@@ -2490,7 +2490,7 @@ func TestRestartCommitBeforeRemoveIsDecided(t *testing.T) {
 	}
 	body := buildCompoundBody(nil, func(w *nfs4.COMPOUND4argsWriter) {
 		w.AppendArgarray_Putrootfh()
-		admissionLookup(w, "kept")
+		lookupOp(w, "kept")
 		w.AppendArgarray_Commit()
 		w.AppendArgarray_Putrootfh()
 		admissionRemove(w, "gone")
