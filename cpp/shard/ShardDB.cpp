@@ -174,6 +174,10 @@ std::vector<rocksdb::ColumnFamilyDescriptor> ShardDB::getColumnFamilyDescriptors
     // RocksDB turns on 30-day periodic compaction for CFs with a compaction filter;
     // that would rewrite the whole CF at rollout. Only -rocksdb-periodic-compaction enables it.
     blockServicesToFilesOptions.periodic_compaction_seconds = 0;
+    // Periodic compaction rewrites files in place, so decrements in upper levels only
+    // meet their base counts in the last level (where zeros get filtered) when pushed down.
+    // The size limit of L4 is rarely reached, so push files older than a week.
+    blockServicesToFilesOptions.ttl = 7 * 24 * 60 * 60;
 
     return std::vector<rocksdb::ColumnFamilyDescriptor> {
             {rocksdb::kDefaultColumnFamilyName, {}},

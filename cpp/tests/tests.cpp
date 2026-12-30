@@ -592,6 +592,7 @@ TEST_CASE("periodic compaction reaches every column family") {
         for (const auto& cf : ShardDB::getColumnFamilyDescriptors()) {
             CHECK(sharedDB.db()->GetOptions(sharedDB.getCF(cf.name)).periodic_compaction_seconds == 3600);
         }
+        CHECK(sharedDB.db()->GetOptions(sharedDB.getCF("blockServicesToFiles")).ttl == 7 * 24 * 60 * 60);
         sharedDB.close();
     }
     std::filesystem::remove_all(dir);
