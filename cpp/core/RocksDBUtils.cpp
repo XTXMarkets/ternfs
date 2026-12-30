@@ -6,6 +6,7 @@
 #include <rocksdb/merge_operator.h>
 #include <rocksdb/slice.h>
 #include <rocksdb/statistics.h>
+#include <rocksdb/table.h>
 
 #include "RocksDBUtils.hpp"
 
@@ -40,6 +41,15 @@ public:
 
 std::shared_ptr<rocksdb::MergeOperator> CreateInt64AddOperator() {
     return std::make_shared<Int64AddOperator>();
+}
+
+void pinTableFormatVersion(rocksdb::ColumnFamilyOptions& options) {
+    const auto* current = options.table_factory->GetOptions<rocksdb::BlockBasedTableOptions>();
+    ALWAYS_ASSERT(current != nullptr);
+    // Copying keeps the factory's block cache.
+    rocksdb::BlockBasedTableOptions tableOptions = *current;
+    tableOptions.format_version = 5;
+    options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(tableOptions));
 }
 
 // These are low hanging fruits (int stats that are probably useful), eventually

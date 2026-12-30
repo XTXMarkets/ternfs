@@ -22,6 +22,7 @@
 #include "Env.hpp"
 #include "LogsDB.hpp"
 #include "RegistryDB.hpp"
+#include "RocksDBUtils.hpp"
 #include "ShardDB.hpp"
 #include "ShardDBTools.hpp"
 
@@ -178,6 +179,10 @@ static void copyDB(const std::string& srcPath, const std::string& dstPath) {
     dstOptions.create_if_missing = true;
     dstOptions.create_missing_column_families = true;
     dstOptions.max_open_files = 1000;
+    pinTableFormatVersion(dstOptions);
+    for (auto& cf : cfDescriptors) {
+        pinTableFormatVersion(cf.options);
+    }
 
     rocksdb::DB* dstDB = nullptr;
     std::vector<rocksdb::ColumnFamilyHandle*> dstHandles;

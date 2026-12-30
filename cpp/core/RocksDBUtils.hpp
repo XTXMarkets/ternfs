@@ -392,4 +392,7 @@ struct InodeIdValue {
 
 std::shared_ptr<rocksdb::MergeOperator> CreateInt64AddOperator();
 
+// Keep SST files readable by the previous RocksDB version so a rollout can be reverted.
+void pinTableFormatVersion(rocksdb::ColumnFamilyOptions& options);
+
 void rocksDBMetrics(Env& env, rocksdb::DB* db, const rocksdb::Statistics& statistics, std::unordered_map<std::string, uint64_t>& stats);

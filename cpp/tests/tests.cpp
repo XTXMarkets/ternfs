@@ -7,6 +7,7 @@
 #include <memory>
 #include <filesystem>
 #include <rocksdb/db.h>
+#include <rocksdb/table.h>
 #include <sstream>
 #include <unistd.h>
 
@@ -593,7 +594,9 @@ TEST_CASE("periodic compaction reaches every column family") {
         options.periodic_compaction_seconds = 3600;
         sharedDB.open(options);
         for (const auto& cf : ShardDB::getColumnFamilyDescriptors()) {
-            CHECK(sharedDB.db()->GetOptions(sharedDB.getCF(cf.name)).periodic_compaction_seconds == 3600);
+            const auto cfOptions = sharedDB.db()->GetOptions(sharedDB.getCF(cf.name));
+            CHECK(cfOptions.periodic_compaction_seconds == 3600);
+            CHECK(cfOptions.table_factory->GetOptions<rocksdb::BlockBasedTableOptions>()->format_version == 5);
         }
         CHECK(sharedDB.db()->GetOptions(sharedDB.getCF("blockServicesToFiles")).ttl == 7 * 24 * 60 * 60);
         sharedDB.close();

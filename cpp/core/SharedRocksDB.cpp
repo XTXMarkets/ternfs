@@ -38,11 +38,14 @@ SharedRocksDB::~SharedRocksDB() {
     close();
 }
 
-// periodic_compaction_seconds is per CF; Options only reaches the default CF.
-static void applyCFOptions(const rocksdb::Options& options, std::vector<rocksdb::ColumnFamilyDescriptor>& cfDescriptors) {
-    if (options.periodic_compaction_seconds == rocksdb::Options().periodic_compaction_seconds) { return; }
+// Options only reaches the default CF.
+static void applyCFOptions(rocksdb::Options& options, std::vector<rocksdb::ColumnFamilyDescriptor>& cfDescriptors) {
+    pinTableFormatVersion(options);
     for (auto& cf : cfDescriptors) {
-        cf.options.periodic_compaction_seconds = options.periodic_compaction_seconds;
+        pinTableFormatVersion(cf.options);
+        if (options.periodic_compaction_seconds != rocksdb::Options().periodic_compaction_seconds) {
+            cf.options.periodic_compaction_seconds = options.periodic_compaction_seconds;
+        }
     }
 }
 
@@ -176,8 +179,10 @@ rocksdb::ColumnFamilyHandle* SharedRocksDB::createCF(const rocksdb::ColumnFamily
     if (it != _cfs.end()) {
         return it->second;
     }
+    rocksdb::ColumnFamilyOptions cfOptions = descriptor.options;
+    pinTableFormatVersion(cfOptions);
     rocksdb::ColumnFamilyHandle* handle;
-    ROCKS_DB_CHECKED(_db->CreateColumnFamily(descriptor.options, descriptor.name, &handle));
+    ROCKS_DB_CHECKED(_db->CreateColumnFamily(cfOptions, descriptor.name, &handle));
     _cfs.emplace(descriptor.name, handle);
     return handle;
 }
