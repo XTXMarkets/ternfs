@@ -260,7 +260,7 @@ std::vector<std::unique_ptr<rocksdb::Iterator>> DataPartitions::_getPartitionIte
     }
     std::vector<std::unique_ptr<rocksdb::Iterator>> iterators;
     iterators.reserve(_partitions.size());
-    ROCKS_DB_CHECKED(_sharedDb.db()->NewIterators({}, cfHandles, (std::vector<rocksdb::Iterator*>*)(&iterators)));
+    ROCKS_DB_CHECKED(_sharedDb.db()->NewIterators(rocksdb::ReadOptions(), cfHandles, (std::vector<rocksdb::Iterator*>*)(&iterators)));
     return iterators;
 }
 
