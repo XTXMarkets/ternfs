@@ -41,6 +41,10 @@ DirectoryInfo defaultDirectoryInfo();
 
 constexpr Duration DEFAULT_DEADLINE_INTERVAL = 2_hours;
 
+// How long the destination of a MOVE_SPAN lives after the move. It only needs
+// to outlast a retried request.
+constexpr Duration MOVE_SPAN_DESTINATION_DEADLINE = 10_mins;
+
 struct ShardDB {
 private:
     void* _impl;
