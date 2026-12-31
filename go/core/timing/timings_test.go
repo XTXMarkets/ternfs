@@ -37,6 +37,18 @@ func TestTimingsBins(t *testing.T) {
 	}
 }
 
+func TestTimingsPercentileBoundaries(t *testing.T) {
+	// One sample in each of the first 14 bins. Adding 1/14 repeatedly
+	// falls just short of both 0.5 after seven bins and 1 after fourteen.
+	const first = 4 * time.Microsecond
+	timings := NewTimings(16, first, 2)
+	for i := range 14 {
+		timings.Add((3 * time.Microsecond) << i)
+	}
+	assert.Equal(t, timings.Median(), first<<6)
+	assert.Equal(t, timings.P(1), first<<13)
+}
+
 func timingsCount(bins []HistogramBin) uint64 {
 	n := uint64(0)
 	for _, bin := range bins {
