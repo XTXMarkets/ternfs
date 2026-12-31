@@ -1246,7 +1246,7 @@ int ternfs_cdc_rmdir(struct ternfs_fs_info* info, u64 owner_dir, u64 target, u64
         if (attempts > 1 && ctx.err == TERNFS_ERR_EDGE_NOT_FOUND) {
             ternfs_debug("got edge not found, performing followup checks");
             // See commentary in shardreq.go
-            if (check_deleted_edge(info, owner_dir, target, name, name_len, creation_time, true)) {
+            if (check_deleted_edge(info, owner_dir, target, name, name_len, creation_time, false)) {
                 ctx.err = 0;
             }
         }
